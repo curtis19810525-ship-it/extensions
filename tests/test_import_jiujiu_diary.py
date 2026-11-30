@@ -141,6 +141,18 @@ class RuleTests(unittest.TestCase):
             self.assertLess(len(formula), 8000)
 
 
+class BatTests(unittest.TestCase):
+    def test_combined_bat_imports_after_the_existing_steps(self):
+        path = ROOT / "回家日常並合成.bat"
+        text = path.read_bytes().decode("cp950")
+        self.assertIn("home_pipeline.py", text)
+        self.assertIn("merge_daily_report.py", text)
+        self.assertIn("import_jiujiu_diary.py", text)
+        self.assertLess(text.index("home_pipeline.py"), text.index("merge_daily_report.py"))
+        self.assertLess(text.index("merge_daily_report.py"), text.index("import_jiujiu_diary.py"))
+        self.assertFalse((ROOT / "回家日常並轉成文字.bat").exists())
+
+
 class WorkbookTests(unittest.TestCase):
     def test_parser_reads_open_close_and_score(self):
         book = Workbook()
