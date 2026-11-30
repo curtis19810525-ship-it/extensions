@@ -261,8 +261,15 @@ def parse_period_sheet(ws) -> list[GameFacts]:
     return games
 
 
+def excel_ready(value):
+    """新函式要加 _xlfn. 前綴，Excel 才不會在開啟時把公式刪掉。"""
+    if not isinstance(value, str) or not value.startswith("="):
+        return value
+    return value.replace("TEXTJOIN(", "_xlfn.TEXTJOIN(")
+
+
 def _put(cell, value, fill, align=CENTER, fmt=None):
-    cell.value = value
+    cell.value = excel_ready(value)
     cell.font = FONT_BODY
     cell.fill = fill
     cell.alignment = align
@@ -283,20 +290,32 @@ def ensure_fact_headers(ws) -> None:
 
 
 def climate_formula(row: int) -> str:
+    day = f"A{row}"
+    games = f"COUNTIF($A$3:$A${LAST_ROW},{day})"
+    hot = (
+        f"SUMPRODUCT(($A$3:$A${LAST_ROW}={day})"
+        f"*((($P$3:$P${LAST_ROW}>=0.7)+($Q$3:$Q${LAST_ROW}>=0.7))>0))"
+    )
+    hi = (
+        f"SUMPRODUCT(($A$3:$A${LAST_ROW}={day})"
+        f"*((($P$3:$P${LAST_ROW}>=0.75)+($Q$3:$Q${LAST_ROW}>=0.75))>0))"
+    )
+    ygames = f"COUNTIF($A$3:$A${LAST_ROW},{day}-1)"
+    yhot = (
+        f"SUMPRODUCT(($A$3:$A${LAST_ROW}={day}-1)"
+        f"*((($P$3:$P${LAST_ROW}>=0.7)+($Q$3:$Q${LAST_ROW}>=0.7))>0))"
+    )
+    yhi = (
+        f"SUMPRODUCT(($A$3:$A${LAST_ROW}={day}-1)"
+        f"*((($P$3:$P${LAST_ROW}>=0.75)+($Q$3:$Q${LAST_ROW}>=0.75))>0))"
+    )
+    yratio = f"IF({ygames}=0,0,{yhot}/{ygames})"
+    ratio = f"IF({games}=0,0,{hot}/{games})"
     return (
-        f'=IF(A{row}="","",'
-        f'LET('
-        f'games,COUNTIF($A$3:$A${LAST_ROW},A{row}),'
-        f'hot,SUMPRODUCT(($A$3:$A${LAST_ROW}=A{row})*((($P$3:$P${LAST_ROW}>=0.7)+($Q$3:$Q${LAST_ROW}>=0.7))>0)),'
-        f'hi,SUMPRODUCT(($A$3:$A${LAST_ROW}=A{row})*((($P$3:$P${LAST_ROW}>=0.75)+($Q$3:$Q${LAST_ROW}>=0.75))>0)),'
-        f'ygames,COUNTIF($A$3:$A${LAST_ROW},A{row}-1),'
-        f'yhot,SUMPRODUCT(($A$3:$A${LAST_ROW}=A{row}-1)*((($P$3:$P${LAST_ROW}>=0.7)+($Q$3:$Q${LAST_ROW}>=0.7))>0)),'
-        f'yhi,SUMPRODUCT(($A$3:$A${LAST_ROW}=A{row}-1)*((($P$3:$P${LAST_ROW}>=0.75)+($Q$3:$Q${LAST_ROW}>=0.75))>0)),'
-        f'yratio,IF(ygames=0,0,yhot/ygames),'
-        f'ratio,IF(games=0,0,hot/games),'
-        f'IF(AND(OR(yratio>=0.4,yhi>=2),ratio<0.15),"{CLIMATE_D}",'
-        f'IF(OR(ratio>=0.4,hi>=2),"{CLIMATE_C}",'
-        f'IF(ratio>=0.15,"{CLIMATE_B}","{CLIMATE_A}")))))'
+        f'=IF({day}="","",'
+        f'IF(AND(OR({yratio}>=0.4,{yhi}>=2),{ratio}<0.15),"{CLIMATE_D}",'
+        f'IF(OR({ratio}>=0.4,{hi}>=2),"{CLIMATE_C}",'
+        f'IF({ratio}>=0.15,"{CLIMATE_B}","{CLIMATE_A}"))))'
     )
 
 
@@ -665,18 +684,17 @@ def extend_filter(ws, last: int) -> None:
 
 
 def journal_formula(day_cell: str, pending: bool) -> str:
+    area_a = f"'{MASTER}'!$A$3:$A${LAST_ROW}"
+    area_l = f"'{MASTER}'!$L$3:$L${LAST_ROW}"
+    area_n = f"'{MASTER}'!$N$3:$N${LAST_ROW}"
     if pending:
-        status = f'(\'{MASTER}\'!$L$3:$L${LAST_ROW}="待結算")'
+        status = f'({area_l}="待結算")'
         empty = "沒有未開賽場次"
     else:
-        status = (
-            f'((\'{MASTER}\'!$L$3:$L${LAST_ROW}<>"待結算")'
-            f'*(\'{MASTER}\'!$L$3:$L${LAST_ROW}<>""))'
-        )
+        status = f'(({area_l}<>"待結算")*({area_l}<>""))'
         empty = "沒有已結算場次"
     return (
-        f'=IFERROR(TEXTJOIN(CHAR(10),TRUE,FILTER(\'{MASTER}\'!$N$3:$N${LAST_ROW},'
-        f'(\'{MASTER}\'!$A$3:$A${LAST_ROW}={day_cell})*{status})),"{empty}")'
+        f'=IFERROR(TEXTJOIN(CHAR(10),TRUE,IF(({area_a}={day_cell})*{status},{area_n},"")),"{empty}")'
     )
 
 
@@ -724,8 +742,17 @@ def append_journal(wb, day: date) -> None:
         return
     ws = wb[JOURNAL]
     for row in range(3, (ws.max_row or 3) + 1):
-        if cell_date(ws.cell(row, 1).value) == day:
-            return
+        if cell_date(ws.cell(row, 1).value) != day:
+            continue
+        banner = ws.cell(row, 2).value
+        banner_text = str(banner or "")
+        next_text = str(ws.cell(row + 1, 2).value or "")
+        if banner_text.startswith("=") or (banner_text == "" and next_text == ""):
+            _put(ws.cell(row, 2), f'="日期 "&TEXT(A{row},"yyyy-mm-dd")', FILL_NAVY, LEFT)
+            ws.cell(row, 2).font = FONT_HEAD
+            _put(ws.cell(row + 1, 2), journal_formula(f"A{row}", pending=True), FILL_ICE, TOP)
+            _put(ws.cell(row + 2, 2), journal_formula(f"A{row}", pending=False), FILL_GREEN, TOP)
+        return
     row = 2
     for cursor in range(3, (ws.max_row or 3) + 1):
         if ws.cell(cursor, 1).value not in (None, "") or ws.cell(cursor, 2).value not in (None, ""):
