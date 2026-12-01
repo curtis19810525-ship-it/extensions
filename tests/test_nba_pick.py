@@ -172,9 +172,17 @@ class SheetTests(unittest.TestCase):
         archive["C1"] = "比賽結果"
         archive["D1"] = "賽後想法"
         pick.archive_picks(wb, notes)
-        self.assertEqual(archive["F1"].value, "我的推薦")
+        headers = [archive.cell(1, col).value for col in range(1, 7)]
+        self.assertEqual(
+            headers,
+            ["場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"],
+        )
         self.assertEqual(archive["A2"].value, title)
-        self.assertEqual(archive["F2"].value, "活塞讓2分")
+        self.assertEqual(archive["C2"].value, "活塞讓2分")
+        mine = next(
+            col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "我的推薦"
+        )
+        self.assertEqual(archive.cell(2, mine).value, "活塞讓2分")
 
         book = Workbook()
         book.active.title = "時段觀察"
@@ -318,6 +326,39 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["C4"].border.bottom.style, "thick")
         self.assertEqual(ws.column_dimensions["B"].width, 20)
 
+    def test_archive_shows_pick_and_verdict_between_the_notes(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "比賽結果"
+        ws["D1"] = "賽後想法"
+        ws["A2"] = "11-19 08:00 巫師 @ 黃蜂(主)"
+        ws["B2"] = "看好黃蜂"
+        ws["C2"] = "（客）巫師103/（主）黃蜂115，（主）黃蜂贏12分，讓分過盤"
+        ws["D2"] = "讓分過盤"
+        ws["A3"] = "11-19 09:00 魔術 @ 活塞(主)"
+        ws["B3"] = "魔術有機會"
+        ws["C3"] = "（客）魔術108/（主）活塞101，（客）魔術贏7分，讓分沒過"
+        notes = {
+            "11-19 08:00 巫師 @ 黃蜂(主)": {"我的推薦": "黃蜂讓4分"},
+            "11-19 09:00 魔術 @ 活塞(主)": {"賽前預測": "活塞讓5分"},
+        }
+        pick.archive_picks(wb, notes)
+        pick.archive_picks(wb, notes)
+        self.assertEqual(
+            [ws.cell(1, col).value for col in range(1, 7)],
+            ["場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"],
+        )
+        self.assertEqual(ws["B2"].value, "看好黃蜂")
+        self.assertEqual(ws["C2"].value, "黃蜂讓4分")
+        self.assertIn("黃蜂115", ws["D2"].value)
+        self.assertEqual(ws["E2"].value, "預測正確")
+        self.assertEqual(ws["F2"].value, "讓分過盤")
+        self.assertEqual(ws["C3"].value, "活塞讓5分")
+        self.assertEqual(ws["E3"].value, "預測失敗")
+
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()
         period = wb.active
@@ -412,9 +453,9 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(ws["G5"].value, "預測正確")
                 notes.write_game_note_archive(wb, game_notes)
                 archive = wb["賽事筆記"]
-                self.assertEqual(archive["C1"].value, "AI推薦")
-                self.assertEqual(archive["D1"].value, "我的推薦")
-                self.assertEqual(archive["D2"].value, "活塞讓2分")
+                self.assertEqual(archive["C1"].value, "賽前預測")
+                self.assertEqual(archive["D1"].value, "預測結果")
+                self.assertEqual(archive["C2"].value, "活塞讓2分")
                 apply.install(root, PICK)
                 text = (root / "nba_game_notes.py").read_text(encoding="utf-8")
                 self.assertEqual(text.count(apply.MARKER), 1)
