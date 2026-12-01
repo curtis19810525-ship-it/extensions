@@ -302,13 +302,13 @@ class SheetTests(unittest.TestCase):
 
         pick.archive_picks(wb, {})
 
-        self.assertTrue(ws["B3"].alignment.wrap_text)
-        self.assertEqual(ws["B3"].alignment.vertical, "top")
+        self.assertTrue(ws["B2"].alignment.wrap_text)
+        self.assertEqual(ws["B2"].alignment.vertical, "top")
         self.assertTrue(ws["C4"].alignment.wrap_text)
-        self.assertGreater(ws.row_dimensions[3].height, ws.row_dimensions[2].height)
-        self.assertGreater(ws.row_dimensions[3].height, 15)
-        self.assertEqual(ws["A2"].value, "11-21 08:30 溜馬 @ 騎士(主)")
-        self.assertEqual(ws["A3"].value, "11-21 08:00 黃蜂 @ 老鷹(主)")
+        self.assertGreater(ws.row_dimensions[2].height, ws.row_dimensions[3].height)
+        self.assertGreater(ws.row_dimensions[2].height, 15)
+        self.assertEqual(ws["A2"].value, "11-21 08:00 黃蜂 @ 老鷹(主)")
+        self.assertEqual(ws["A3"].value, "11-21 08:30 溜馬 @ 騎士(主)")
         self.assertEqual(ws["A4"].value, "11-20 09:00 勇士 @ 灰熊(主)")
         self.assertNotEqual(ws["A2"].border.bottom.style, "thick")
         self.assertEqual(ws["A3"].border.bottom.style, "thick")
@@ -322,20 +322,22 @@ class SheetTests(unittest.TestCase):
         wb = Workbook()
         period = wb.active
         period.title = "時段觀察"
-        period["A1"] = "最近三天（2026-11-20～2026-11-21）。時間由舊到新"
-        period["A3"] = "11-20 09:00 勇士 @ 灰熊(主)"
+        period["A1"] = "最近三天（2026-11-20～2026-11-21）。時間由新到舊"
+        period["A3"] = "11-21 08:30 溜馬 @ 騎士(主)"
         period["A4"] = "時間"
-        period["A5"] = "11-20 07:02"
-        period["B5"] = "舊水位"
-        period["A6"] = "11-20 08:02"
-        period["B6"] = "新水位"
-        period["A7"] = "賽前想法"
-        period["A9"] = "11-21 08:30 溜馬 @ 騎士(主)"
-        period["A10"] = "時間"
-        period["A11"] = "11-21 06:02"
-        period["A12"] = "11-21 07:02"
-        period["A13"] = "比賽結果"
-        period.merge_cells("B13:D13")
+        period["A5"] = "11-21 07:02"
+        period["A6"] = "賽前預測"
+        period["A7"] = "11-21 06:02"
+        period["B7"] = "跑掉的水位"
+        period["A8"] = "比賽結果"
+        period.merge_cells("B8:D8")
+        period["A10"] = "11-20 09:00 勇士 @ 灰熊(主)"
+        period["A11"] = "時間"
+        period["A12"] = "11-20 08:02"
+        period["B12"] = "新水位"
+        period["A13"] = "11-20 07:02"
+        period["B13"] = "舊水位"
+        period["A14"] = "賽前想法"
         notes = wb.create_sheet("賽事筆記")
         notes["A1"] = "場次"
         notes["B1"] = "賽前想法"
@@ -346,18 +348,22 @@ class SheetTests(unittest.TestCase):
 
         pick.present_newest_first(wb)
 
-        self.assertIn("由新到舊", period["A1"].value)
+        self.assertIn("日期由新到舊，場次由早到晚", period["A1"].value)
         self.assertEqual(period["A3"].value, "11-21 08:30 溜馬 @ 騎士(主)")
         self.assertEqual(period["A4"].value, "時間")
-        self.assertEqual(period["A5"].value, "11-21 07:02")
-        self.assertEqual(period["A6"].value, "11-21 06:02")
-        self.assertEqual(period["A7"].value, "比賽結果")
-        self.assertIn("B7:D7", {str(item) for item in period.merged_cells.ranges})
-        self.assertEqual(period["A8"].value, "11-20 09:00 勇士 @ 灰熊(主)")
-        self.assertEqual(period["A10"].value, "11-20 08:02")
-        self.assertEqual(period["B10"].value, "新水位")
-        self.assertEqual(period["A11"].value, "11-20 07:02")
-        self.assertEqual(period["B11"].value, "舊水位")
+        self.assertEqual(period["A5"].value, "11-21 06:02")
+        self.assertEqual(period["B5"].value, "跑掉的水位")
+        self.assertEqual(period["A6"].value, "11-21 07:02")
+        self.assertEqual(period["A7"].value, "賽前預測")
+        self.assertEqual(period["A8"].value, "比賽結果")
+        self.assertIn("B8:D8", {str(item) for item in period.merged_cells.ranges})
+        self.assertEqual(period["A10"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertEqual(period["A11"].value, "時間")
+        self.assertEqual(period["A12"].value, "11-20 07:02")
+        self.assertEqual(period["B12"].value, "舊水位")
+        self.assertEqual(period["A13"].value, "11-20 08:02")
+        self.assertEqual(period["B13"].value, "新水位")
+        self.assertEqual(period["A14"].value, "賽前想法")
         self.assertEqual(notes["A2"].value, "11-21 08:30 溜馬 @ 騎士(主)")
         self.assertEqual(notes["B2"].value, "新場")
         self.assertEqual(notes["A3"].value, "11-20 09:00 勇士 @ 灰熊(主)")

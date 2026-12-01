@@ -822,26 +822,38 @@ def _remap_validations(ws, mapping):
         item.sqref = " ".join(pieces)
 
 
-def _quote_rows(ws, rows, title_key):
-    header = None
-    for row in rows:
+def _display_key(key):
+    """日期新的在上，同一天開賽早的在上。"""
+    year, month, day, hour, minute = key
+    return (-year, -month, -day, hour, minute)
+
+
+def _banner_text(value):
+    if not isinstance(value, str):
+        return value
+    text = value.replace("時間由新到舊", "日期由新到舊，場次由早到晚")
+    return text.replace("時間由舊到新", "日期由新到舊，場次由早到晚")
+
+
+def _normalize_block(ws, rows, title_key):
+    """水位全部留在「時間」和「賽前預測」之間，並由舊到新。"""
+    header_at = None
+    for index, row in enumerate(rows):
         if str(ws.cell(row, 1).value or "").strip() == "時間":
-            header = row
+            header_at = index
             break
-    if header is None:
+    if header_at is None:
         return rows
     quotes = []
     tail = []
-    for row in rows:
-        if row <= header:
-            continue
+    for row in rows[header_at + 1:]:
         marker = str(ws.cell(row, 1).value or "").strip()
-        if not tail and marker not in QUOTE_STOPS and _quote_key(marker, title_key) is not None:
+        if marker not in QUOTE_STOPS and _quote_key(marker, title_key) is not None:
             quotes.append(row)
         else:
             tail.append(row)
-    quotes.sort(key=lambda row: _quote_key(ws.cell(row, 1).value, title_key), reverse=True)
-    return [row for row in rows if row <= header] + quotes + tail
+    quotes.sort(key=lambda row: _quote_key(ws.cell(row, 1).value, title_key))
+    return rows[:header_at + 1] + quotes + tail
 
 
 def order_period_sheet(ws):
@@ -859,16 +871,18 @@ def order_period_sheet(ws):
             preamble.append(row)
         else:
             current.append(row)
-    if len(blocks) < 1 and not any("由舊到新" in str(ws.cell(row, 1).value or "") for row in preamble):
+    banner_rows = [
+        row for row in preamble
+        if isinstance(ws.cell(row, 1).value, str) and ("由舊到新" in ws.cell(row, 1).value or "由新到舊" in ws.cell(row, 1).value)
+    ]
+    if not blocks and not banner_rows:
         return
-    for row in preamble:
-        value = ws.cell(row, 1).value
-        if isinstance(value, str) and "由舊到新" in value:
-            ws.cell(row, 1).value = value.replace("由舊到新", "由新到舊")
+    for row in banner_rows:
+        ws.cell(row, 1).value = _banner_text(ws.cell(row, 1).value)
     ordered = list(preamble)
-    ranked = sorted(blocks, key=lambda rows: _title_key(ws.cell(rows[0], 1).value), reverse=True)
+    ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
     for rows in ranked:
-        ordered.extend(_quote_rows(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
+        ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
     _permute_rows(ws, ordered)
 
 
@@ -890,7 +904,7 @@ def order_note_archive(ws):
     if len(dated) < 2:
         return
     slots = [row for row, _key in dated]
-    ranked = sorted(dated, key=lambda item: item[1], reverse=True)
+    ranked = sorted(dated, key=lambda item: _display_key(item[1]))
     order = list(range(1, last + 1))
     for slot, (source, _key) in zip(slots, ranked):
         order[slot - 1] = source
