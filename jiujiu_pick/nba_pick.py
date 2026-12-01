@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import math
 import re
+from copy import copy
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.cell_range import CellRange
 from openpyxl.worksheet.datavalidation import DataValidation
 
 PICK_LABEL = "賽前預測"
@@ -40,6 +43,9 @@ NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
 THICK_BOTTOM = Side(style="thick", color="000000")
 NOTE_HEADERS = ("賽前想法", "比賽結果")
 DATE_AT_START = re.compile(r"^\s*(\d{1,2})-(\d{1,2})")
+TITLE_STAMP = re.compile(r"^\s*(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})\s+.+@")
+QUOTE_STAMP = re.compile(r"^\s*(?:(\d{1,2})-(\d{1,2})\s+)?(\d{1,2}):(\d{2})\s*$")
+QUOTE_STOPS = {"賽前預測", "賽前想法", "比賽結果", "賽後想法", "AI推薦", "我的推薦"}
 THIN = Border(
     left=Side(style="thin", color="B0B0B0"),
     right=Side(style="thin", color="B0B0B0"),
@@ -715,6 +721,189 @@ def archive_into(notes, wb, seen):
             slot[LEGACY_KEY] = mine
 
 
+def _season_key(month, day, hour=0, minute=0):
+    year = 2026 if int(month) >= 7 else 2027
+    return (year, int(month), int(day), int(hour), int(minute))
+
+
+def _title_key(text):
+    match = TITLE_STAMP.match(str(text or "").strip())
+    if not match:
+        return None
+    return _season_key(*match.groups())
+
+
+def _quote_key(text, title_key):
+    match = QUOTE_STAMP.match(str(text or "").strip())
+    if not match:
+        return None
+    month, day, hour, minute = match.groups()
+    if month is None:
+        if title_key is None:
+            return (0, 0, 0, int(hour), int(minute))
+        return (title_key[0], title_key[1], title_key[2], int(hour), int(minute))
+    return _season_key(month, day, hour, minute)
+
+
+def _snapshot_row(ws, row, max_col):
+    cells = []
+    for col in range(1, max_col + 1):
+        cell = ws.cell(row, col)
+        cells.append({
+            "value": cell.value,
+            "font": copy(cell.font),
+            "fill": copy(cell.fill),
+            "border": copy(cell.border),
+            "alignment": copy(cell.alignment),
+            "number_format": cell.number_format,
+        })
+    return cells, ws.row_dimensions[row].height
+
+
+def _write_snapshot(ws, row, cells, height):
+    for col, data in enumerate(cells, 1):
+        cell = ws.cell(row, col, data["value"])
+        cell.font = data["font"]
+        cell.fill = data["fill"]
+        cell.border = data["border"]
+        cell.alignment = data["alignment"]
+        cell.number_format = data["number_format"]
+    ws.row_dimensions[row].height = height
+
+
+def _permute_rows(ws, order):
+    """order 是舊列號由上到下的新順序。"""
+    if order == list(range(1, len(order) + 1)):
+        return
+    max_col = ws.max_column or 1
+    snaps = {row: _snapshot_row(ws, row, max_col) for row in order}
+    mapping = {old: new for new, old in enumerate(order, 1)}
+    merges = list(ws.merged_cells.ranges)
+    for merged in merges:
+        ws.unmerge_cells(str(merged))
+    for new_row, old_row in enumerate(order, 1):
+        cells, height = snaps[old_row]
+        _write_snapshot(ws, new_row, cells, height)
+    for merged in merges:
+        rows = list(range(merged.min_row, merged.max_row + 1))
+        if any(row not in mapping for row in rows):
+            continue
+        mapped = [mapping[row] for row in rows]
+        if max(mapped) - min(mapped) + 1 != len(mapped):
+            continue
+        ws.merge_cells(
+            start_row=min(mapped),
+            start_column=merged.min_col,
+            end_row=max(mapped),
+            end_column=merged.max_col,
+        )
+    _remap_validations(ws, mapping)
+
+
+def _remap_validations(ws, mapping):
+    for item in list(ws.data_validations.dataValidation):
+        ranges = getattr(item.sqref, "ranges", None) or [CellRange(str(item.sqref))]
+        pieces = []
+        for ref in ranges:
+            current = ref if isinstance(ref, CellRange) else CellRange(str(ref))
+            rows = []
+            kept = True
+            for row in range(current.min_row, current.max_row + 1):
+                if row not in mapping:
+                    kept = False
+                    break
+                rows.append(mapping[row])
+            if not kept or max(rows) - min(rows) + 1 != len(set(rows)):
+                pieces.append(str(current))
+                continue
+            start = f"{get_column_letter(current.min_col)}{min(rows)}"
+            end = f"{get_column_letter(current.max_col)}{max(rows)}"
+            pieces.append(start if start == end else f"{start}:{end}")
+        item.sqref = " ".join(pieces)
+
+
+def _quote_rows(ws, rows, title_key):
+    header = None
+    for row in rows:
+        if str(ws.cell(row, 1).value or "").strip() == "時間":
+            header = row
+            break
+    if header is None:
+        return rows
+    quotes = []
+    tail = []
+    for row in rows:
+        if row <= header:
+            continue
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if not tail and marker not in QUOTE_STOPS and _quote_key(marker, title_key) is not None:
+            quotes.append(row)
+        else:
+            tail.append(row)
+    quotes.sort(key=lambda row: _quote_key(ws.cell(row, 1).value, title_key), reverse=True)
+    return [row for row in rows if row <= header] + quotes + tail
+
+
+def order_period_sheet(ws):
+    last = ws.max_row or 1
+    blocks = []
+    preamble = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is None:
+            preamble.append(row)
+        else:
+            current.append(row)
+    if len(blocks) < 1 and not any("由舊到新" in str(ws.cell(row, 1).value or "") for row in preamble):
+        return
+    for row in preamble:
+        value = ws.cell(row, 1).value
+        if isinstance(value, str) and "由舊到新" in value:
+            ws.cell(row, 1).value = value.replace("由舊到新", "由新到舊")
+    ordered = list(preamble)
+    ranked = sorted(blocks, key=lambda rows: _title_key(ws.cell(rows[0], 1).value), reverse=True)
+    for rows in ranked:
+        ordered.extend(_quote_rows(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
+    _permute_rows(ws, ordered)
+
+
+def order_note_archive(ws):
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return
+    last = ws.max_row or header_row
+    dated = []
+    for row in range(header_row + 1, last + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        key = _title_key(title)
+        if key is None:
+            loose = DATE_AT_START.match(title)
+            if loose and "@" in title:
+                key = _season_key(loose.group(1), loose.group(2))
+        if key is not None:
+            dated.append((row, key))
+    if len(dated) < 2:
+        return
+    slots = [row for row, _key in dated]
+    ranked = sorted(dated, key=lambda item: item[1], reverse=True)
+    order = list(range(1, last + 1))
+    for slot, (source, _key) in zip(slots, ranked):
+        order[slot - 1] = source
+    _permute_rows(ws, order)
+
+
+def present_newest_first(wb):
+    if "時段觀察" in getattr(wb, "sheetnames", []):
+        order_period_sheet(wb["時段觀察"])
+    if "賽事筆記" in getattr(wb, "sheetnames", []):
+        order_note_archive(wb["賽事筆記"])
+
+
 def archive_picks(wb, game_notes):
     if not isinstance(game_notes, dict) or "賽事筆記" not in getattr(wb, "sheetnames", []):
         return
@@ -755,6 +944,7 @@ def archive_picks(wb, game_notes):
             rows[title_text] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
+    present_newest_first(wb)
     fit_note_archive(ws)
 
 

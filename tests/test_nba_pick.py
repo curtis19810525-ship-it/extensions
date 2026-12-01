@@ -307,14 +307,61 @@ class SheetTests(unittest.TestCase):
         self.assertTrue(ws["C4"].alignment.wrap_text)
         self.assertGreater(ws.row_dimensions[3].height, ws.row_dimensions[2].height)
         self.assertGreater(ws.row_dimensions[3].height, 15)
-        self.assertEqual(ws["A2"].border.bottom.style, "thick")
-        self.assertEqual(ws["B2"].border.bottom.style, "thick")
-        self.assertEqual(ws["C2"].border.bottom.style, "thick")
-        self.assertNotEqual(ws["A3"].border.bottom.style, "thick")
-        self.assertNotEqual(ws["C3"].border.bottom.style, "thick")
+        self.assertEqual(ws["A2"].value, "11-21 08:30 溜馬 @ 騎士(主)")
+        self.assertEqual(ws["A3"].value, "11-21 08:00 黃蜂 @ 老鷹(主)")
+        self.assertEqual(ws["A4"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertNotEqual(ws["A2"].border.bottom.style, "thick")
+        self.assertEqual(ws["A3"].border.bottom.style, "thick")
+        self.assertEqual(ws["B3"].border.bottom.style, "thick")
+        self.assertEqual(ws["C3"].border.bottom.style, "thick")
         self.assertEqual(ws["A4"].border.bottom.style, "thick")
         self.assertEqual(ws["C4"].border.bottom.style, "thick")
         self.assertEqual(ws.column_dimensions["B"].width, 20)
+
+    def test_newest_game_and_quote_move_to_the_top(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天（2026-11-20～2026-11-21）。時間由舊到新"
+        period["A3"] = "11-20 09:00 勇士 @ 灰熊(主)"
+        period["A4"] = "時間"
+        period["A5"] = "11-20 07:02"
+        period["B5"] = "舊水位"
+        period["A6"] = "11-20 08:02"
+        period["B6"] = "新水位"
+        period["A7"] = "賽前想法"
+        period["A9"] = "11-21 08:30 溜馬 @ 騎士(主)"
+        period["A10"] = "時間"
+        period["A11"] = "11-21 06:02"
+        period["A12"] = "11-21 07:02"
+        period["A13"] = "比賽結果"
+        period.merge_cells("B13:D13")
+        notes = wb.create_sheet("賽事筆記")
+        notes["A1"] = "場次"
+        notes["B1"] = "賽前想法"
+        notes["A2"] = "11-20 09:00 勇士 @ 灰熊(主)"
+        notes["B2"] = "舊場"
+        notes["A3"] = "11-21 08:30 溜馬 @ 騎士(主)"
+        notes["B3"] = "新場"
+
+        pick.present_newest_first(wb)
+
+        self.assertIn("由新到舊", period["A1"].value)
+        self.assertEqual(period["A3"].value, "11-21 08:30 溜馬 @ 騎士(主)")
+        self.assertEqual(period["A4"].value, "時間")
+        self.assertEqual(period["A5"].value, "11-21 07:02")
+        self.assertEqual(period["A6"].value, "11-21 06:02")
+        self.assertEqual(period["A7"].value, "比賽結果")
+        self.assertIn("B7:D7", {str(item) for item in period.merged_cells.ranges})
+        self.assertEqual(period["A8"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertEqual(period["A10"].value, "11-20 08:02")
+        self.assertEqual(period["B10"].value, "新水位")
+        self.assertEqual(period["A11"].value, "11-20 07:02")
+        self.assertEqual(period["B11"].value, "舊水位")
+        self.assertEqual(notes["A2"].value, "11-21 08:30 溜馬 @ 騎士(主)")
+        self.assertEqual(notes["B2"].value, "新場")
+        self.assertEqual(notes["A3"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertEqual(notes["B3"].value, "舊場")
 
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
