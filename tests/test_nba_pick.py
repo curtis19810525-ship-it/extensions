@@ -359,6 +359,38 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["C3"].value, "活塞讓5分")
         self.assertEqual(ws["E3"].value, "預測失敗")
 
+    def test_archive_grades_a_short_nickname_against_the_full_name(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        title = "11-19 08:00 華盛頓巫師 @ 夏洛特黃蜂(主)"
+        period["A1"] = title
+        period["A2"] = "時間"
+        period["B2"] = "黃蜂（主）"
+        period["C2"] = "巫師"
+        period["D2"] = "黃蜂讓分"
+        period["A3"] = "11-19 07:02"
+        period["D3"] = "(4)0.95"
+        notes = {title: {"我的推薦": "黃蜂讓4分"}}
+        period["A6"] = "比賽結果"
+        period["B6"] = "（客）巫師103/（主）黃蜂115，（主）黃蜂贏12分，讓分過盤"
+        pick.render_pick(period, title, 4, notes, 12)
+        self.assertEqual(period["G5"].value, "預測正確")
+        self.assertEqual(notes[title]["預測結果"], "預測正確")
+
+        archive = wb.create_sheet("賽事筆記")
+        archive["A1"] = "場次"
+        archive["B1"] = "賽前想法"
+        archive["C1"] = "比賽結果"
+        archive["D1"] = "賽後想法"
+        archive["A2"] = title
+        archive["B2"] = "看好黃蜂"
+        archive["C2"] = period["B6"].value
+        pick.archive_picks(wb, notes)
+        self.assertEqual(archive["E1"].value, "預測結果")
+        self.assertEqual(archive["C2"].value, "黃蜂讓4分")
+        self.assertEqual(archive["E2"].value, "預測正確")
+
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()
         period = wb.active

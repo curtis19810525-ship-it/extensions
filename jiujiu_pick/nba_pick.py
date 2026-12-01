@@ -204,7 +204,7 @@ def resolve_home_margin(result, home: str, away: str):
     if matched:
         return -float(matched.group(1))
     matched = re.search(
-        r"[（(]客[)）][^\d（(]{0,12}(\d{2,3})\s*/\s*[（(]主[)）][^\d（(]{0,12}(\d{2,3})",
+        r"[（(]客[)）][^\d（(]{0,12}(\d{2,3})\s*[/／]\s*[（(]主[)）][^\d（(]{0,12}(\d{2,3})",
         text,
     )
     if matched:
@@ -218,6 +218,18 @@ def resolve_home_margin(result, home: str, away: str):
     if "平手" in text or "打平" in text:
         return 0.0
     return None
+
+
+def same_team(left, right) -> bool:
+    """黃蜂與夏洛特黃蜂、巫師與華盛頓巫師視為同一隊。"""
+    a = strip_role(left)
+    b = strip_role(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, full = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 2 and full.endswith(short)
 
 
 def teams_from_title(title):
@@ -235,7 +247,11 @@ def grade_pick(pick, home: str, away: str, home_margin: float):
     if not parsed or home_margin is None:
         return None
     team = parsed["team"]
-    if team == home:
+    if same_team(team, home) and not same_team(team, away):
+        margin = float(home_margin)
+    elif same_team(team, away) and not same_team(team, home):
+        margin = -float(home_margin)
+    elif team == home:
         margin = float(home_margin)
     elif team == away:
         margin = -float(home_margin)
@@ -285,6 +301,20 @@ def remember_pick(game_notes, title: str, pick: str, key: str = MINE_KEY):
     slot[key] = pick
     if key == MINE_KEY:
         slot[LEGACY_KEY] = pick
+
+
+def remember_verdict(game_notes, title: str, status: str, key: str = MINE_KEY):
+    if status not in (SUCCESS, FAIL, PUSH):
+        return
+    slot = _slot_for(game_notes, title)
+    if not isinstance(slot, dict):
+        if not isinstance(game_notes, dict):
+            return
+        slot = game_notes.setdefault(str(title).strip(), {})
+    if not isinstance(slot, dict):
+        return
+    if key == MINE_KEY or slot.get("預測結果") not in (SUCCESS, FAIL, PUSH):
+        slot["預測結果"] = status
 
 
 def find_header_row(ws, pick_row: int):
@@ -541,6 +571,8 @@ def render_pick(ws, title, row, game_notes, last_col=None):
         _write_side(ws, value_row, col, saved, graded, options)
         if saved:
             remember_pick(game_notes, title, saved, key)
+        if graded:
+            remember_verdict(game_notes, title, graded["d"], key)
     return value_row + 1
 
 
@@ -573,9 +605,13 @@ def merge_picks(wb, notes):
                 slot[AI_KEY] = base_pick(ws.cell(row + 1, 2).value)
                 slot[MINE_KEY] = base_pick(ws.cell(row + 1, 5).value)
                 slot[LEGACY_KEY] = slot[MINE_KEY]
+                status = ws.cell(row + 1, 7).value or ws.cell(row + 1, 4).value
             else:
                 slot[MINE_KEY] = base_pick(ws.cell(row, 2).value)
                 slot[LEGACY_KEY] = slot[MINE_KEY]
+                status = ws.cell(row, 4).value
+            if status in (SUCCESS, FAIL, PUSH):
+                slot["預測結果"] = status
     archive_into(notes, wb, seen)
     return notes
 
@@ -1037,7 +1073,7 @@ def _paint_verdict(cell, status):
     cell.alignment = CENTER
 
 
-def fill_archive_verdicts(ws):
+def fill_archive_verdicts(ws, game_notes=None):
     header_row, title_col = _archive_layout(ws)
     if not header_row:
         return
@@ -1048,24 +1084,35 @@ def fill_archive_verdicts(ws):
     verdict_col = _named_column(ws, header_row, "預測結果", create=False)
     if not pick_col or not verdict_col:
         return
+    letter = get_column_letter(verdict_col)
+    ws.column_dimensions[letter].hidden = False
+    width = ws.column_dimensions[letter].width
+    if not isinstance(width, (int, float)) or width < 12:
+        ws.column_dimensions[letter].width = 14
     for row in range(header_row + 1, (ws.max_row or header_row) + 1):
         title = str(ws.cell(row, title_col).value or "").strip()
         if not title:
             continue
+        slot = _slot_for(game_notes, title)
         chosen = base_pick(ws.cell(row, pick_col).value)
         if not chosen and mine_col:
             chosen = base_pick(ws.cell(row, mine_col).value)
         if not chosen and ai_col:
             chosen = base_pick(ws.cell(row, ai_col).value)
+        if not chosen and isinstance(slot, dict):
+            chosen = base_pick(slot.get(MINE_KEY) or slot.get(LEGACY_KEY) or slot.get(AI_KEY))
         if chosen and not base_pick(ws.cell(row, pick_col).value):
             ws.cell(row, pick_col, chosen)
-        if not chosen or not result_col:
-            continue
         home, away = teams_from_title(title)
-        margin = resolve_home_margin(ws.cell(row, result_col).value, home, away)
-        graded = grade_pick(chosen, home, away, margin) if margin is not None else None
-        if graded:
-            _paint_verdict(ws.cell(row, verdict_col), graded["d"])
+        margin = None
+        if result_col:
+            margin = resolve_home_margin(ws.cell(row, result_col).value, home, away)
+        graded = grade_pick(chosen, home, away, margin) if chosen and margin is not None else None
+        status = graded["d"] if graded else ""
+        if not status and isinstance(slot, dict) and slot.get("預測結果") in (SUCCESS, FAIL, PUSH):
+            status = slot["預測結果"]
+        if status:
+            _paint_verdict(ws.cell(row, verdict_col), status)
 
 
 def present_newest_first(wb):
@@ -1116,7 +1163,7 @@ def archive_picks(wb, game_notes):
             rows[title_text] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
-    fill_archive_verdicts(ws)
+    fill_archive_verdicts(ws, game_notes)
     present_newest_first(wb)
     fit_note_archive(ws)
 
