@@ -616,6 +616,26 @@ class SheetTests(unittest.TestCase):
         nets = zone("布魯克林籃網")
         self.assertFalse(nets["比賽結果"])
 
+    def test_clearing_a_merged_note_does_not_raise(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A3"] = "11-30 04:30 邁阿密熱火 @ 克里夫蘭騎士(主)"
+        period["A4"] = "時間"
+        period["A5"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["A7"] = "比賽結果"
+        sentence = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        period["B7"] = sentence
+        period["A8"] = "賽後想法"
+        period["B8"] = sentence
+        period.merge_cells("B8:E8")
+
+        pick.present_newest_first(wb)
+
+        self.assertEqual(period["B7"].value, sentence)
+        self.assertFalse(period["B8"].value)
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):

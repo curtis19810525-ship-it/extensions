@@ -1032,11 +1032,18 @@ def _block_contains_texts(ws, block, texts):
     return all(text in blob for text in texts)
 
 
+def _assign(cell, value):
+    """合併儲存格除了左上角以外不能寫值。"""
+    if type(cell).__name__ == "MergedCell":
+        return
+    cell.value = value
+
+
 def _blank_rows(ws, rows):
     last = ws.max_column or 1
     for row in rows:
         for col in range(1, last + 1):
-            ws.cell(row, col).value = None
+            _assign(ws.cell(row, col), None)
 
 
 def _compact(text):
@@ -1083,7 +1090,7 @@ def _row_body(ws, row):
 def _clear_body(ws, row):
     last = max(ws.max_column or 2, 2)
     for col in range(2, last + 1):
-        ws.cell(row, col).value = None
+        _assign(ws.cell(row, col), None)
 
 
 def _dedupe_note_rows(ws, rows):
@@ -1103,7 +1110,7 @@ def _dedupe_note_rows(ws, rows):
                 cell = ws.cell(result_row, col)
                 collapsed = _collapse_repeat(cell.value)
                 if collapsed != cell.value:
-                    cell.value = collapsed or None
+                    _assign(cell, collapsed or None)
         if result_row is None or after_row is None:
             continue
         result_body = _compact(_row_body(ws, result_row))
@@ -1136,7 +1143,7 @@ def _drop_unmatched_note(ws, rows):
             _clear_body(ws, row)
         else:
             for col in range(1, (ws.max_column or 1) + 1):
-                ws.cell(row, col).value = None
+                _assign(ws.cell(row, col), None)
 
 
 def _normalize_note_text(text):
@@ -1220,7 +1227,7 @@ def _set_note_body(ws, row, text):
     for col in range(2, 9):
         if col in locked:
             continue
-        ws.cell(row, col).value = text if col == 2 else None
+        _assign(ws.cell(row, col), text if col == 2 else None)
 
 
 def rehome_period_notes(ws):
