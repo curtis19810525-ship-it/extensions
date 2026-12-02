@@ -14,6 +14,7 @@ from pathlib import Path
 
 TARGET = Path("/opt/jiujiu-scraper/jiujiu_scraper.py")
 MARKER = "nba-team-parse-2"
+MARKER3 = "nba-team-parse-3"
 
 OLD_PARSE_TEAMS = """  function parseTeams(tr) {
     const rows = tr.querySelectorAll(
@@ -84,7 +85,7 @@ NEW_PARSE_TEAMS = """  function parseTeams(tr) {
       const title = el.getAttribute("title") || "";
       absorb(nameEl ? nameEl.innerText : "");
       absorb(teamFromTitle(title));
-      if (!nameEl) absorb(el.innerText || "");
+      absorb(el.innerText || "");
     }
     if (!names.length) {
       const block = tr.querySelector(
@@ -154,29 +155,121 @@ NEW_ODDS = """        const fromText = groupsFromQuotes(quotesFromText(chunks.jo
 """
 
 
+V2_ABSORB = """      absorb(nameEl ? nameEl.innerText : "");
+      absorb(teamFromTitle(title));
+      if (!nameEl) absorb(el.innerText || "");
+"""
+
+V3_ABSORB = """      absorb(nameEl ? nameEl.innerText : "");
+      absorb(teamFromTitle(title));
+      absorb(el.innerText || "");
+"""
+
+OLD_RETURN = """  const teamRows = document.querySelectorAll(
+    "#GameTableList .teamRow, #GameTableList .team-name"
+  ).length;
+  return { games, teamRows, tableCount: tables.length };
+"""
+
+NEW_RETURN = r"""  if (!games.length && ALLOW_BIG_HANDICAP) {
+    /* nba-team-parse-3：表格列組不出場次時，改讀畫面上的隊名。主隊在上、客隊在下一行。 */
+    const list = document.querySelector("#GameTableList") || document.body;
+    const lines = String(list.innerText || "").split(/\n+/).map((line) => norm(line)).filter(Boolean);
+    const timeRe = /\d{2}-\d{2}\s+\d{1,2}:\d{2}/;
+    const seenGame = new Set();
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].includes("(主)")) continue;
+      let home = lines[i];
+      let away = "";
+      const inline = home.match(/^(.+?\(主\))\s+(\S+)$/);
+      if (inline) {
+        home = inline[1];
+        away = inline[2];
+      }
+      let startTime = "";
+      const chunk = [];
+      for (let j = i + 1; j < lines.length && j < i + 8; j++) {
+        if (lines[j].includes("(主)")) break;
+        chunk.push(lines[j]);
+        const teamLine = !away
+          && /[\u4e00-\u9fff]/.test(lines[j])
+          && lines[j].length >= 2
+          && lines[j].length <= 24
+          && !timeRe.test(lines[j])
+          && !/^\d/.test(lines[j])
+          && !/[大小讓赔賠NBA職籃未開賽滾球]/.test(lines[j]);
+        if (teamLine) away = lines[j];
+        const tm = lines[j].match(timeRe);
+        if (tm) startTime = tm[0];
+      }
+      const key = home + "|" + away;
+      if (!away || seenGame.has(key)) continue;
+      seenGame.add(key);
+      const spreadText = chunk.join(" ")
+        .replace(/\d{3}(?:\.\d+)?[+\-]\d{1,3}\s+\d+\.\d{2,3}/g, " ")
+        .replace(/\b\d{3}(?:\.\d+)?\s+\d+\.\d{2,3}/g, " ")
+        .replace(/[大小]\s*\d+\.\d{2,3}/g, " ");
+      const hcGroups = groupsFromQuotes(
+        quotesFromText(spreadText),
+        { awayIdx: 1, homeIdx: 0 }
+      );
+      const blank = { hcA: "", hcAo: "", hcH: "", hcHo: "" };
+      const g0 = hcGroups[0] || blank;
+      const game = {
+        開賽時間: startTime,
+        客隊: away,
+        主隊: home.includes("(主)") ? home : home + "(主)",
+        讓球_客盤: g0.hcA || "",
+        讓球_客賠率: g0.hcAo || "",
+        讓球_主盤: g0.hcH || "",
+        讓球_主賠率: g0.hcHo || "",
+        獨贏_客: "",
+        獨贏_主: "",
+        一輸_客線: "",
+        一輸_客賠率: "",
+        一輸_主賠率: "",
+        原始區塊: chunk.join(" | ").slice(0, 500),
+      };
+      for (let n = 0; n < 3; n++) {
+        const picked = hcGroups[n] || blank;
+        const label = String(n + 1);
+        game["讓球" + label + "_客盤"] = picked.hcA || "";
+        game["讓球" + label + "_客賠率"] = picked.hcAo || "";
+        game["讓球" + label + "_主盤"] = picked.hcH || "";
+        game["讓球" + label + "_主賠率"] = picked.hcHo || "";
+      }
+      games.push(game);
+    }
+  }
+
+  const teamRows = document.querySelectorAll(
+    "#GameTableList .teamRow, #GameTableList .team-name"
+  ).length;
+  return { games, teamRows, tableCount: tables.length };
+"""
+
+
 def main() -> None:
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else TARGET
     text = path.read_text(encoding="utf-8")
-    if MARKER in text and OLD_PARSE_TEAMS not in text:
+    if MARKER3 in text:
         print(f"已經套用過，略過 {path}")
         return
-    missing = [
-        name
-        for name, old in (
-            ("parseTeams", OLD_PARSE_TEAMS),
-            ("nbaLeagueTitle", OLD_LEAGUE),
-            ("讓分文字", OLD_ODDS),
-        )
-        if old not in text
-    ]
-    if missing:
-        raise SystemExit("找不到原本的程式，無法套用：" + "、".join(missing))
+    updated = text
+    if OLD_PARSE_TEAMS in updated:
+        updated = updated.replace(OLD_PARSE_TEAMS, NEW_PARSE_TEAMS, 1)
+        updated = updated.replace(OLD_LEAGUE, NEW_LEAGUE, 1)
+        updated = updated.replace(OLD_ODDS, NEW_ODDS, 1)
+    elif V2_ABSORB in updated:
+        updated = updated.replace(V2_ABSORB, V3_ABSORB, 1)
+    else:
+        raise SystemExit("找不到原本的隊名解析，無法套用")
+    if OLD_RETURN not in updated:
+        raise SystemExit("找不到回傳場次的位置，無法套用")
+    updated = updated.replace(OLD_RETURN, NEW_RETURN, 1)
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     backup = path.with_name(f"{path.name}.bak-nba-parse-{stamp}")
     backup.write_text(text, encoding="utf-8")
-    updated = text.replace(OLD_PARSE_TEAMS, NEW_PARSE_TEAMS, 1)
-    updated = updated.replace(OLD_LEAGUE, NEW_LEAGUE, 1)
-    updated = updated.replace(OLD_ODDS, NEW_ODDS, 1)
     path.write_text(updated, encoding="utf-8")
     print(f"已更新 {path}")
     print(f"備份 {backup}")
