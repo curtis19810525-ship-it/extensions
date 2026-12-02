@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import math
 import re
+from copy import copy
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.cell_range import CellRange
 from openpyxl.worksheet.datavalidation import DataValidation
 
 PICK_LABEL = "賽前預測"
@@ -38,8 +41,12 @@ PUSH_FONT = Font(bold=True, size=16, color="595959")
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
 THICK_BOTTOM = Side(style="thick", color="000000")
-NOTE_HEADERS = ("賽前想法", "比賽結果")
+NOTE_HEADERS = ("賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
+ARCHIVE_HEADERS = ("場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 DATE_AT_START = re.compile(r"^\s*(\d{1,2})-(\d{1,2})")
+TITLE_STAMP = re.compile(r"^\s*(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})\s+.+@")
+QUOTE_STAMP = re.compile(r"^\s*(?:(\d{1,2})-(\d{1,2})\s+)?(\d{1,2}):(\d{2})\s*$")
+QUOTE_STOPS = {"賽前預測", "賽前想法", "比賽結果", "賽後想法", "AI推薦", "我的推薦"}
 THIN = Border(
     left=Side(style="thin", color="B0B0B0"),
     right=Side(style="thin", color="B0B0B0"),
@@ -196,9 +203,43 @@ def resolve_home_margin(result, home: str, away: str):
     matched = re.search(r"客隊贏\s*(\d+(?:\.\d+)?)", text)
     if matched:
         return -float(matched.group(1))
+    matched = re.search(
+        r"[（(]客[)）][^\d（(]{0,12}(\d{2,3})\s*[/／]\s*[（(]主[)）][^\d（(]{0,12}(\d{2,3})",
+        text,
+    )
+    if matched:
+        return float(int(matched.group(2)) - int(matched.group(1)))
+    matched = re.search(r"[（(]主[)）][^，,\n]{0,16}贏\s*(\d+(?:\.\d+)?)\s*分", text)
+    if matched:
+        return float(matched.group(1))
+    matched = re.search(r"[（(]客[)）][^，,\n]{0,16}贏\s*(\d+(?:\.\d+)?)\s*分", text)
+    if matched:
+        return -float(matched.group(1))
     if "平手" in text or "打平" in text:
         return 0.0
     return None
+
+
+def same_team(left, right) -> bool:
+    """黃蜂與夏洛特黃蜂、巫師與華盛頓巫師視為同一隊。"""
+    a = strip_role(left)
+    b = strip_role(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, full = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 2 and full.endswith(short)
+
+
+def teams_from_title(title):
+    text = str(title or "").strip()
+    if "@" not in text:
+        return "", ""
+    left, right = text.split("@", 1)
+    away = re.sub(r"^.*?\d{1,2}:\d{2}\s*", "", left).strip()
+    away = re.sub(r"^\d{1,2}-\d{1,2}\s*", "", away).strip()
+    return strip_role(right), strip_role(away)
 
 
 def grade_pick(pick, home: str, away: str, home_margin: float):
@@ -206,7 +247,11 @@ def grade_pick(pick, home: str, away: str, home_margin: float):
     if not parsed or home_margin is None:
         return None
     team = parsed["team"]
-    if team == home:
+    if same_team(team, home) and not same_team(team, away):
+        margin = float(home_margin)
+    elif same_team(team, away) and not same_team(team, home):
+        margin = -float(home_margin)
+    elif team == home:
         margin = float(home_margin)
     elif team == away:
         margin = -float(home_margin)
@@ -256,6 +301,20 @@ def remember_pick(game_notes, title: str, pick: str, key: str = MINE_KEY):
     slot[key] = pick
     if key == MINE_KEY:
         slot[LEGACY_KEY] = pick
+
+
+def remember_verdict(game_notes, title: str, status: str, key: str = MINE_KEY):
+    if status not in (SUCCESS, FAIL, PUSH):
+        return
+    slot = _slot_for(game_notes, title)
+    if not isinstance(slot, dict):
+        if not isinstance(game_notes, dict):
+            return
+        slot = game_notes.setdefault(str(title).strip(), {})
+    if not isinstance(slot, dict):
+        return
+    if key == MINE_KEY or slot.get("預測結果") not in (SUCCESS, FAIL, PUSH):
+        slot["預測結果"] = status
 
 
 def find_header_row(ws, pick_row: int):
@@ -512,6 +571,8 @@ def render_pick(ws, title, row, game_notes, last_col=None):
         _write_side(ws, value_row, col, saved, graded, options)
         if saved:
             remember_pick(game_notes, title, saved, key)
+        if graded:
+            remember_verdict(game_notes, title, graded["d"], key)
     return value_row + 1
 
 
@@ -544,9 +605,13 @@ def merge_picks(wb, notes):
                 slot[AI_KEY] = base_pick(ws.cell(row + 1, 2).value)
                 slot[MINE_KEY] = base_pick(ws.cell(row + 1, 5).value)
                 slot[LEGACY_KEY] = slot[MINE_KEY]
+                status = ws.cell(row + 1, 7).value or ws.cell(row + 1, 4).value
             else:
                 slot[MINE_KEY] = base_pick(ws.cell(row, 2).value)
                 slot[LEGACY_KEY] = slot[MINE_KEY]
+                status = ws.cell(row, 4).value
+            if status in (SUCCESS, FAIL, PUSH):
+                slot["預測結果"] = status
     archive_into(notes, wb, seen)
     return notes
 
@@ -579,7 +644,18 @@ def _named_column(ws, header_row: int, name: str, create: bool):
         return None
     col = last + 1
     cell = ws.cell(header_row, col, name)
-    cell.font = LABEL_FONT
+    sample = None
+    for existing in range(1, last + 1):
+        if ws.cell(header_row, existing).value in NOTE_LABELS:
+            sample = ws.cell(header_row, existing)
+            break
+    if sample is None:
+        cell.font = LABEL_FONT
+    else:
+        cell.font = copy(sample.font)
+        cell.fill = copy(sample.fill)
+        cell.alignment = copy(sample.alignment)
+        cell.border = copy(sample.border)
     return col
 
 
@@ -715,10 +791,342 @@ def archive_into(notes, wb, seen):
             slot[LEGACY_KEY] = mine
 
 
+def _season_key(month, day, hour=0, minute=0):
+    year = 2026 if int(month) >= 7 else 2027
+    return (year, int(month), int(day), int(hour), int(minute))
+
+
+def _title_key(text):
+    match = TITLE_STAMP.match(str(text or "").strip())
+    if not match:
+        return None
+    return _season_key(*match.groups())
+
+
+def _quote_key(text, title_key):
+    match = QUOTE_STAMP.match(str(text or "").strip())
+    if not match:
+        return None
+    month, day, hour, minute = match.groups()
+    if month is None:
+        if title_key is None:
+            return (0, 0, 0, int(hour), int(minute))
+        return (title_key[0], title_key[1], title_key[2], int(hour), int(minute))
+    return _season_key(month, day, hour, minute)
+
+
+def _snapshot_row(ws, row, max_col):
+    cells = []
+    for col in range(1, max_col + 1):
+        cell = ws.cell(row, col)
+        cells.append({
+            "value": cell.value,
+            "font": copy(cell.font),
+            "fill": copy(cell.fill),
+            "border": copy(cell.border),
+            "alignment": copy(cell.alignment),
+            "number_format": cell.number_format,
+        })
+    return cells, ws.row_dimensions[row].height
+
+
+def _write_snapshot(ws, row, cells, height):
+    for col, data in enumerate(cells, 1):
+        cell = ws.cell(row, col, data["value"])
+        cell.font = data["font"]
+        cell.fill = data["fill"]
+        cell.border = data["border"]
+        cell.alignment = data["alignment"]
+        cell.number_format = data["number_format"]
+    ws.row_dimensions[row].height = height
+
+
+def _permute_rows(ws, order):
+    """order 是舊列號由上到下的新順序。"""
+    if order == list(range(1, len(order) + 1)):
+        return
+    max_col = ws.max_column or 1
+    snaps = {row: _snapshot_row(ws, row, max_col) for row in order}
+    mapping = {old: new for new, old in enumerate(order, 1)}
+    merges = list(ws.merged_cells.ranges)
+    for merged in merges:
+        ws.unmerge_cells(str(merged))
+    for new_row, old_row in enumerate(order, 1):
+        cells, height = snaps[old_row]
+        _write_snapshot(ws, new_row, cells, height)
+    for merged in merges:
+        rows = list(range(merged.min_row, merged.max_row + 1))
+        if any(row not in mapping for row in rows):
+            continue
+        mapped = [mapping[row] for row in rows]
+        if max(mapped) - min(mapped) + 1 != len(mapped):
+            continue
+        ws.merge_cells(
+            start_row=min(mapped),
+            start_column=merged.min_col,
+            end_row=max(mapped),
+            end_column=merged.max_col,
+        )
+    _remap_validations(ws, mapping)
+
+
+def _remap_validations(ws, mapping):
+    for item in list(ws.data_validations.dataValidation):
+        ranges = getattr(item.sqref, "ranges", None) or [CellRange(str(item.sqref))]
+        pieces = []
+        for ref in ranges:
+            current = ref if isinstance(ref, CellRange) else CellRange(str(ref))
+            rows = []
+            kept = True
+            for row in range(current.min_row, current.max_row + 1):
+                if row not in mapping:
+                    kept = False
+                    break
+                rows.append(mapping[row])
+            if not kept or max(rows) - min(rows) + 1 != len(set(rows)):
+                pieces.append(str(current))
+                continue
+            start = f"{get_column_letter(current.min_col)}{min(rows)}"
+            end = f"{get_column_letter(current.max_col)}{max(rows)}"
+            pieces.append(start if start == end else f"{start}:{end}")
+        item.sqref = " ".join(pieces)
+
+
+def _display_key(key):
+    """日期新的在上，同一天開賽早的在上。"""
+    year, month, day, hour, minute = key
+    return (-year, -month, -day, hour, minute)
+
+
+def _banner_text(value):
+    if not isinstance(value, str):
+        return value
+    text = value.replace("時間由新到舊", "日期由新到舊，場次由早到晚")
+    return text.replace("時間由舊到新", "日期由新到舊，場次由早到晚")
+
+
+def _normalize_block(ws, rows, title_key):
+    """水位全部留在「時間」和「賽前預測」之間，並由舊到新。"""
+    header_at = None
+    for index, row in enumerate(rows):
+        if str(ws.cell(row, 1).value or "").strip() == "時間":
+            header_at = index
+            break
+    if header_at is None:
+        return rows
+    quotes = []
+    tail = []
+    for row in rows[header_at + 1:]:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker not in QUOTE_STOPS and _quote_key(marker, title_key) is not None:
+            quotes.append(row)
+        else:
+            tail.append(row)
+    quotes.sort(key=lambda row: _quote_key(ws.cell(row, 1).value, title_key))
+    return rows[:header_at + 1] + quotes + tail
+
+
+def order_period_sheet(ws):
+    last = ws.max_row or 1
+    blocks = []
+    preamble = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is None:
+            preamble.append(row)
+        else:
+            current.append(row)
+    banner_rows = [
+        row for row in preamble
+        if isinstance(ws.cell(row, 1).value, str) and ("由舊到新" in ws.cell(row, 1).value or "由新到舊" in ws.cell(row, 1).value)
+    ]
+    if not blocks and not banner_rows:
+        return
+    for row in banner_rows:
+        ws.cell(row, 1).value = _banner_text(ws.cell(row, 1).value)
+    ordered = list(preamble)
+    ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
+    for rows in ranked:
+        ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
+    _permute_rows(ws, ordered)
+
+
+def order_note_archive(ws):
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return
+    last = ws.max_row or header_row
+    dated = []
+    for row in range(header_row + 1, last + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        key = _title_key(title)
+        if key is None:
+            loose = DATE_AT_START.match(title)
+            if loose and "@" in title:
+                key = _season_key(loose.group(1), loose.group(2))
+        if key is not None:
+            dated.append((row, key))
+    if len(dated) < 2:
+        return
+    slots = [row for row, _key in dated]
+    ranked = sorted(dated, key=lambda item: _display_key(item[1]))
+    order = list(range(1, last + 1))
+    for slot, (source, _key) in zip(slots, ranked):
+        order[slot - 1] = source
+    _permute_rows(ws, order)
+
+
+def _snapshot_cell(cell):
+    return {
+        "value": cell.value,
+        "font": copy(cell.font),
+        "fill": copy(cell.fill),
+        "border": copy(cell.border),
+        "alignment": copy(cell.alignment),
+        "number_format": cell.number_format,
+    }
+
+
+def _permute_columns(ws, order):
+    max_row = ws.max_row or 1
+    old_max = ws.max_column or 1
+    if order != list(range(1, len(order) + 1)):
+        snaps = {}
+        widths = {}
+        for col in order:
+            snaps[col] = [_snapshot_cell(ws.cell(row, col)) for row in range(1, max_row + 1)]
+            widths[col] = ws.column_dimensions[get_column_letter(col)].width
+        merges = list(ws.merged_cells.ranges)
+        for merged in merges:
+            ws.unmerge_cells(str(merged))
+        for new_col, old_col in enumerate(order, 1):
+            for row, data in enumerate(snaps[old_col], 1):
+                cell = ws.cell(row, new_col, data["value"])
+                cell.font = data["font"]
+                cell.fill = data["fill"]
+                cell.border = data["border"]
+                cell.alignment = data["alignment"]
+                cell.number_format = data["number_format"]
+            width = widths[old_col]
+            if isinstance(width, (int, float)):
+                ws.column_dimensions[get_column_letter(new_col)].width = width
+        mapping = {old: new for new, old in enumerate(order, 1)}
+        for merged in merges:
+            cols = list(range(merged.min_col, merged.max_col + 1))
+            if any(col not in mapping for col in cols):
+                continue
+            mapped = [mapping[col] for col in cols]
+            if max(mapped) - min(mapped) + 1 != len(set(mapped)):
+                continue
+            ws.merge_cells(
+                start_row=merged.min_row,
+                start_column=min(mapped),
+                end_row=merged.max_row,
+                end_column=max(mapped),
+            )
+    if old_max > len(order):
+        ws.delete_cols(len(order) + 1, old_max - len(order))
+
+
+def arrange_note_columns(ws):
+    header_row, title_col = _archive_layout(ws)
+    if not header_row:
+        return
+    for name in ("賽前預測", "預測結果"):
+        _named_column(ws, header_row, name, create=True)
+    last = ws.max_column or 1
+    found = {}
+    for col in range(1, last + 1):
+        name = str(ws.cell(header_row, col).value or "").strip()
+        if name and name not in found:
+            found[name] = col
+    if "場次" not in found and title_col:
+        found["場次"] = title_col
+    ordered = []
+    used = set()
+    for name in ARCHIVE_HEADERS:
+        col = found.get(name)
+        if col and col not in used:
+            ordered.append(col)
+            used.add(col)
+    for col in range(1, last + 1):
+        if col in used:
+            continue
+        name = str(ws.cell(header_row, col).value or "").strip()
+        if name and name in found and found[name] != col:
+            continue
+        ordered.append(col)
+        used.add(col)
+    _permute_columns(ws, ordered)
+
+
+def _paint_verdict(cell, status):
+    fill, font = STATUS_STYLE[status]
+    cell.value = status
+    cell.fill = fill
+    cell.font = font
+    cell.alignment = CENTER
+
+
+def fill_archive_verdicts(ws, game_notes=None):
+    header_row, title_col = _archive_layout(ws)
+    if not header_row:
+        return
+    pick_col = _named_column(ws, header_row, LEGACY_KEY, create=False)
+    mine_col = _named_column(ws, header_row, MINE_KEY, create=False)
+    ai_col = _named_column(ws, header_row, AI_KEY, create=False)
+    result_col = _named_column(ws, header_row, "比賽結果", create=False)
+    verdict_col = _named_column(ws, header_row, "預測結果", create=False)
+    if not pick_col or not verdict_col:
+        return
+    letter = get_column_letter(verdict_col)
+    ws.column_dimensions[letter].hidden = False
+    width = ws.column_dimensions[letter].width
+    if not isinstance(width, (int, float)) or width < 12:
+        ws.column_dimensions[letter].width = 14
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title:
+            continue
+        slot = _slot_for(game_notes, title)
+        chosen = base_pick(ws.cell(row, pick_col).value)
+        if not chosen and mine_col:
+            chosen = base_pick(ws.cell(row, mine_col).value)
+        if not chosen and ai_col:
+            chosen = base_pick(ws.cell(row, ai_col).value)
+        if not chosen and isinstance(slot, dict):
+            chosen = base_pick(slot.get(MINE_KEY) or slot.get(LEGACY_KEY) or slot.get(AI_KEY))
+        if chosen and not base_pick(ws.cell(row, pick_col).value):
+            ws.cell(row, pick_col, chosen)
+        home, away = teams_from_title(title)
+        margin = None
+        if result_col:
+            margin = resolve_home_margin(ws.cell(row, result_col).value, home, away)
+        graded = grade_pick(chosen, home, away, margin) if chosen and margin is not None else None
+        status = graded["d"] if graded else ""
+        if not status and isinstance(slot, dict) and slot.get("預測結果") in (SUCCESS, FAIL, PUSH):
+            status = slot["預測結果"]
+        if status:
+            _paint_verdict(ws.cell(row, verdict_col), status)
+
+
+def present_newest_first(wb):
+    if "時段觀察" in getattr(wb, "sheetnames", []):
+        order_period_sheet(wb["時段觀察"])
+    if "賽事筆記" in getattr(wb, "sheetnames", []):
+        order_note_archive(wb["賽事筆記"])
+
+
 def archive_picks(wb, game_notes):
     if not isinstance(game_notes, dict) or "賽事筆記" not in getattr(wb, "sheetnames", []):
         return
     ws = wb["賽事筆記"]
+    arrange_note_columns(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row:
         return
@@ -755,6 +1163,8 @@ def archive_picks(wb, game_notes):
             rows[title_text] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
+    fill_archive_verdicts(ws, game_notes)
+    present_newest_first(wb)
     fit_note_archive(ws)
 
 

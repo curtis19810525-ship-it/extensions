@@ -172,9 +172,17 @@ class SheetTests(unittest.TestCase):
         archive["C1"] = "比賽結果"
         archive["D1"] = "賽後想法"
         pick.archive_picks(wb, notes)
-        self.assertEqual(archive["F1"].value, "我的推薦")
+        headers = [archive.cell(1, col).value for col in range(1, 7)]
+        self.assertEqual(
+            headers,
+            ["場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"],
+        )
         self.assertEqual(archive["A2"].value, title)
-        self.assertEqual(archive["F2"].value, "活塞讓2分")
+        self.assertEqual(archive["C2"].value, "活塞讓2分")
+        mine = next(
+            col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "我的推薦"
+        )
+        self.assertEqual(archive.cell(2, mine).value, "活塞讓2分")
 
         book = Workbook()
         book.active.title = "時段觀察"
@@ -302,19 +310,137 @@ class SheetTests(unittest.TestCase):
 
         pick.archive_picks(wb, {})
 
-        self.assertTrue(ws["B3"].alignment.wrap_text)
-        self.assertEqual(ws["B3"].alignment.vertical, "top")
+        self.assertTrue(ws["B2"].alignment.wrap_text)
+        self.assertEqual(ws["B2"].alignment.vertical, "top")
         self.assertTrue(ws["C4"].alignment.wrap_text)
-        self.assertGreater(ws.row_dimensions[3].height, ws.row_dimensions[2].height)
-        self.assertGreater(ws.row_dimensions[3].height, 15)
-        self.assertEqual(ws["A2"].border.bottom.style, "thick")
-        self.assertEqual(ws["B2"].border.bottom.style, "thick")
-        self.assertEqual(ws["C2"].border.bottom.style, "thick")
-        self.assertNotEqual(ws["A3"].border.bottom.style, "thick")
-        self.assertNotEqual(ws["C3"].border.bottom.style, "thick")
+        self.assertGreater(ws.row_dimensions[2].height, ws.row_dimensions[3].height)
+        self.assertGreater(ws.row_dimensions[2].height, 15)
+        self.assertEqual(ws["A2"].value, "11-21 08:00 黃蜂 @ 老鷹(主)")
+        self.assertEqual(ws["A3"].value, "11-21 08:30 溜馬 @ 騎士(主)")
+        self.assertEqual(ws["A4"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertNotEqual(ws["A2"].border.bottom.style, "thick")
+        self.assertEqual(ws["A3"].border.bottom.style, "thick")
+        self.assertEqual(ws["B3"].border.bottom.style, "thick")
+        self.assertEqual(ws["C3"].border.bottom.style, "thick")
         self.assertEqual(ws["A4"].border.bottom.style, "thick")
         self.assertEqual(ws["C4"].border.bottom.style, "thick")
         self.assertEqual(ws.column_dimensions["B"].width, 20)
+
+    def test_archive_shows_pick_and_verdict_between_the_notes(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "比賽結果"
+        ws["D1"] = "賽後想法"
+        ws["A2"] = "11-19 08:00 巫師 @ 黃蜂(主)"
+        ws["B2"] = "看好黃蜂"
+        ws["C2"] = "（客）巫師103/（主）黃蜂115，（主）黃蜂贏12分，讓分過盤"
+        ws["D2"] = "讓分過盤"
+        ws["A3"] = "11-19 09:00 魔術 @ 活塞(主)"
+        ws["B3"] = "魔術有機會"
+        ws["C3"] = "（客）魔術108/（主）活塞101，（客）魔術贏7分，讓分沒過"
+        notes = {
+            "11-19 08:00 巫師 @ 黃蜂(主)": {"我的推薦": "黃蜂讓4分"},
+            "11-19 09:00 魔術 @ 活塞(主)": {"賽前預測": "活塞讓5分"},
+        }
+        pick.archive_picks(wb, notes)
+        pick.archive_picks(wb, notes)
+        self.assertEqual(
+            [ws.cell(1, col).value for col in range(1, 7)],
+            ["場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"],
+        )
+        self.assertEqual(ws["B2"].value, "看好黃蜂")
+        self.assertEqual(ws["C2"].value, "黃蜂讓4分")
+        self.assertIn("黃蜂115", ws["D2"].value)
+        self.assertEqual(ws["E2"].value, "預測正確")
+        self.assertEqual(ws["F2"].value, "讓分過盤")
+        self.assertEqual(ws["C3"].value, "活塞讓5分")
+        self.assertEqual(ws["E3"].value, "預測失敗")
+
+    def test_archive_grades_a_short_nickname_against_the_full_name(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        title = "11-19 08:00 華盛頓巫師 @ 夏洛特黃蜂(主)"
+        period["A1"] = title
+        period["A2"] = "時間"
+        period["B2"] = "黃蜂（主）"
+        period["C2"] = "巫師"
+        period["D2"] = "黃蜂讓分"
+        period["A3"] = "11-19 07:02"
+        period["D3"] = "(4)0.95"
+        notes = {title: {"我的推薦": "黃蜂讓4分"}}
+        period["A6"] = "比賽結果"
+        period["B6"] = "（客）巫師103/（主）黃蜂115，（主）黃蜂贏12分，讓分過盤"
+        pick.render_pick(period, title, 4, notes, 12)
+        self.assertEqual(period["G5"].value, "預測正確")
+        self.assertEqual(notes[title]["預測結果"], "預測正確")
+
+        archive = wb.create_sheet("賽事筆記")
+        archive["A1"] = "場次"
+        archive["B1"] = "賽前想法"
+        archive["C1"] = "比賽結果"
+        archive["D1"] = "賽後想法"
+        archive["A2"] = title
+        archive["B2"] = "看好黃蜂"
+        archive["C2"] = period["B6"].value
+        pick.archive_picks(wb, notes)
+        self.assertEqual(archive["E1"].value, "預測結果")
+        self.assertEqual(archive["C2"].value, "黃蜂讓4分")
+        self.assertEqual(archive["E2"].value, "預測正確")
+
+    def test_newest_game_and_quote_move_to_the_top(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天（2026-11-20～2026-11-21）。時間由新到舊"
+        period["A3"] = "11-21 08:30 溜馬 @ 騎士(主)"
+        period["A4"] = "時間"
+        period["A5"] = "11-21 07:02"
+        period["A6"] = "賽前預測"
+        period["A7"] = "11-21 06:02"
+        period["B7"] = "跑掉的水位"
+        period["A8"] = "比賽結果"
+        period.merge_cells("B8:D8")
+        period["A10"] = "11-20 09:00 勇士 @ 灰熊(主)"
+        period["A11"] = "時間"
+        period["A12"] = "11-20 08:02"
+        period["B12"] = "新水位"
+        period["A13"] = "11-20 07:02"
+        period["B13"] = "舊水位"
+        period["A14"] = "賽前想法"
+        notes = wb.create_sheet("賽事筆記")
+        notes["A1"] = "場次"
+        notes["B1"] = "賽前想法"
+        notes["A2"] = "11-20 09:00 勇士 @ 灰熊(主)"
+        notes["B2"] = "舊場"
+        notes["A3"] = "11-21 08:30 溜馬 @ 騎士(主)"
+        notes["B3"] = "新場"
+
+        pick.present_newest_first(wb)
+
+        self.assertIn("日期由新到舊，場次由早到晚", period["A1"].value)
+        self.assertEqual(period["A3"].value, "11-21 08:30 溜馬 @ 騎士(主)")
+        self.assertEqual(period["A4"].value, "時間")
+        self.assertEqual(period["A5"].value, "11-21 06:02")
+        self.assertEqual(period["B5"].value, "跑掉的水位")
+        self.assertEqual(period["A6"].value, "11-21 07:02")
+        self.assertEqual(period["A7"].value, "賽前預測")
+        self.assertEqual(period["A8"].value, "比賽結果")
+        self.assertIn("B8:D8", {str(item) for item in period.merged_cells.ranges})
+        self.assertEqual(period["A10"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertEqual(period["A11"].value, "時間")
+        self.assertEqual(period["A12"].value, "11-20 07:02")
+        self.assertEqual(period["B12"].value, "舊水位")
+        self.assertEqual(period["A13"].value, "11-20 08:02")
+        self.assertEqual(period["B13"].value, "新水位")
+        self.assertEqual(period["A14"].value, "賽前想法")
+        self.assertEqual(notes["A2"].value, "11-21 08:30 溜馬 @ 騎士(主)")
+        self.assertEqual(notes["B2"].value, "新場")
+        self.assertEqual(notes["A3"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertEqual(notes["B3"].value, "舊場")
 
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
@@ -359,9 +485,9 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(ws["G5"].value, "預測正確")
                 notes.write_game_note_archive(wb, game_notes)
                 archive = wb["賽事筆記"]
-                self.assertEqual(archive["C1"].value, "AI推薦")
-                self.assertEqual(archive["D1"].value, "我的推薦")
-                self.assertEqual(archive["D2"].value, "活塞讓2分")
+                self.assertEqual(archive["C1"].value, "賽前預測")
+                self.assertEqual(archive["D1"].value, "預測結果")
+                self.assertEqual(archive["C2"].value, "活塞讓2分")
                 apply.install(root, PICK)
                 text = (root / "nba_game_notes.py").read_text(encoding="utf-8")
                 self.assertEqual(text.count(apply.MARKER), 1)
