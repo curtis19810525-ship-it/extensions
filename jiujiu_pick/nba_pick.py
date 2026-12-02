@@ -846,7 +846,9 @@ def _snapshot_row(ws, row, max_col):
 
 def _write_snapshot(ws, row, cells, height):
     for col, data in enumerate(cells, 1):
-        cell = ws.cell(row, col, data["value"])
+        cell = ws.cell(row, col)
+        # value 是 None 時，cell(row, col, None) 不會清掉舊值，排序後舊資料會留在原格。
+        cell.value = data["value"]
         cell.font = data["font"]
         cell.fill = data["fill"]
         cell.border = data["border"]
@@ -944,15 +946,41 @@ def _normalize_block(ws, rows, title_key):
 _RESULT_CLUB = re.compile(r"[（(](客|主)[)）]\s*([^\d/，,；;（(\s]{1,8})")
 
 
+def _note_groups(ws, rows):
+    groups = []
+    current = None
+    for row in rows:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker == "賽前想法":
+            if current:
+                groups.append(current)
+            current = [row]
+        elif current is not None and marker in ("比賽結果", "賽後想法", ""):
+            current.append(row)
+        elif current is not None:
+            groups.append(current)
+            current = None
+    if current:
+        groups.append(current)
+    return groups
+
+
 def _split_extra_notes(ws, rows):
-    """一場裡面出現第二個「賽前想法」時，多半是上一場的筆記被留在這裡。"""
-    seen = 0
-    for index, row in enumerate(rows):
-        if str(ws.cell(row, 1).value or "").strip() == "賽前想法":
-            seen += 1
-            if seen == 2:
-                return rows[:index], rows[index:]
-    return rows, []
+    """筆記裡的客隊、主隊對不上這場時，整段移走。第一段也一樣。"""
+    title = str(ws.cell(rows[0], 1).value or "") if rows else ""
+    home, away = teams_from_title(title)
+    foreign = []
+    for group in _note_groups(ws, rows):
+        clubs = _clubs_in_rows(ws, group)
+        guest = next((name for role, name in clubs if role == "客"), "")
+        host = next((name for role, name in clubs if role == "主"), "")
+        if guest and host and not (same_team(host, home) and same_team(guest, away)):
+            foreign.append(group)
+    if not foreign:
+        return rows, []
+    foreign_ids = {row for group in foreign for row in group}
+    kept = [row for row in rows if row not in foreign_ids]
+    return kept, foreign
 
 
 def _clubs_in_rows(ws, rows):
@@ -962,6 +990,32 @@ def _clubs_in_rows(ws, rows):
             text = str(ws.cell(row, col).value or "")
             found.extend(_RESULT_CLUB.findall(text))
     return found
+
+
+def _result_texts(ws, rows):
+    texts = []
+    for row in rows:
+        for col in range(1, 8):
+            text = str(ws.cell(row, col).value or "").strip()
+            if text and _RESULT_CLUB.search(text):
+                texts.append(text)
+    return texts
+
+
+def _block_contains_texts(ws, block, texts):
+    blob = "\n".join(
+        str(ws.cell(row, col).value or "")
+        for row in block
+        for col in range(1, 8)
+    )
+    return all(text in blob for text in texts)
+
+
+def _blank_rows(ws, rows):
+    last = ws.max_column or 1
+    for row in rows:
+        for col in range(1, last + 1):
+            ws.cell(row, col).value = None
 
 
 def _block_matching_notes(ws, blocks, rows):
@@ -1002,17 +1056,20 @@ def order_period_sheet(ws):
     ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
     owned = []
     for rows in ranked:
-        kept, extra = _split_extra_notes(ws, rows)
-        owned.append([kept, extra])
-    kept_blocks = [kept for kept, _extra in owned]
-    for kept, extra in owned:
-        if not extra:
-            continue
-        target = _block_matching_notes(ws, kept_blocks, extra)
-        if target is None or target is kept:
-            kept.extend(extra)
-        else:
-            target.extend(extra)
+        kept, groups = _split_extra_notes(ws, rows)
+        owned.append([kept, groups])
+    kept_blocks = [kept for kept, _groups in owned]
+    for kept, groups in owned:
+        for extra in groups:
+            target = _block_matching_notes(ws, kept_blocks, extra)
+            texts = _result_texts(ws, extra)
+            if target is not None and target is not kept and texts and _block_contains_texts(ws, target, texts):
+                _blank_rows(ws, extra)
+                kept.extend(extra)
+            elif target is None or target is kept:
+                kept.extend(extra)
+            else:
+                target.extend(extra)
     for row in banner_rows:
         ws.cell(row, 1).value = _banner_text(ws.cell(row, 1).value)
     ordered = list(preamble)
@@ -1071,7 +1128,8 @@ def _permute_columns(ws, order):
             ws.unmerge_cells(str(merged))
         for new_col, old_col in enumerate(order, 1):
             for row, data in enumerate(snaps[old_col], 1):
-                cell = ws.cell(row, new_col, data["value"])
+                cell = ws.cell(row, new_col)
+                cell.value = data["value"]
                 cell.font = data["font"]
                 cell.fill = data["fill"]
                 cell.border = data["border"]
