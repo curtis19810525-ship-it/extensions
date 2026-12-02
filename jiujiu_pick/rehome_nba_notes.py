@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把 NBA 時段觀察裡對不上隊名的筆記移回原場，再上傳 OneDrive。"""
+"""把 NBA 時段觀察和賽事筆記裡對不上隊名的筆記移回原場，再上傳 OneDrive。"""
 
 import inspect
 import sys
@@ -52,6 +52,27 @@ def _print_notes(ws):
             print(marker, body)
 
 
+def _print_archive(ws):
+    header_row, title_col = nba_pick._archive_layout(ws)
+    if not header_row:
+        return
+    columns = []
+    for col in range(1, (ws.max_column or 1) + 1):
+        name = str(ws.cell(header_row, col).value or "").strip()
+        if name in ("賽前想法", "比賽結果", "賽後想法"):
+            columns.append((name, col))
+    print("\n# 賽事筆記")
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if "@" not in title:
+            continue
+        print("\n==", title)
+        for name, col in columns:
+            body = str(ws.cell(row, col).value or "").replace("\n", " ").strip()
+            if body:
+                print(name, body)
+
+
 def main():
     token = get_access_token()
     raw = download_bytes(REMOTE, token)
@@ -59,15 +80,19 @@ def main():
         raise SystemExit("OneDrive 沒有下載到檔案")
     Path("/tmp/nba-notes-backup.xlsx").write_bytes(raw)
     wb = load_workbook(BytesIO(raw))
-    ws = wb["時段觀察"]
-    nba_pick.order_period_sheet(ws)
+    nba_pick.present_newest_first(wb)
+    if "賽事筆記" in wb.sheetnames:
+        nba_pick.fit_note_archive(wb["賽事筆記"])
     data = save_workbook(wb)
     if not isinstance(data, (bytes, bytearray)):
         raise SystemExit("存檔沒有得到 bytes")
     _upload(token, data)
     print("已上傳", REMOTE)
     print("備份 /tmp/nba-notes-backup.xlsx")
-    _print_notes(ws)
+    if "時段觀察" in wb.sheetnames:
+        _print_notes(wb["時段觀察"])
+    if "賽事筆記" in wb.sheetnames:
+        _print_archive(wb["賽事筆記"])
 
 
 if __name__ == "__main__":

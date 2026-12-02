@@ -1381,6 +1381,167 @@ def order_period_sheet(ws):
     _permute_rows(ws, ordered)
 
 
+def _score_fits(text, home, away):
+    items = _score_items(text)
+    if not items:
+        return True
+    for item in items:
+        clubs = _RESULT_CLUB.findall(item)
+        guest = next((name for role, name in clubs if role == "客"), "")
+        host = next((name for role, name in clubs if role == "主"), "")
+        if not (guest and host and same_team(guest, away) and same_team(host, home)):
+            return False
+    return True
+
+
+def _period_games(ws):
+    games = []
+    current = None
+    for row in range(1, (ws.max_row or 1) + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = {
+                "key": _title_key(text),
+                "teams": teams_from_title(text),
+                "notes": {},
+            }
+            games.append(current)
+            continue
+        if current is not None and text in NOTE_LABELS:
+            body = _note_body(ws, row)
+            if body:
+                current["notes"][text] = body
+    return games
+
+
+def _same_game(left_key, left_teams, right_key, right_teams):
+    left_home, left_away = left_teams
+    right_home, right_away = right_teams
+    if not (same_team(left_home, right_home) and same_team(left_away, right_away)):
+        return False
+    if left_key and right_key and left_key != right_key:
+        return False
+    return True
+
+
+def _best_archive_row(text, rows):
+    roster = [name for item in rows for name in item["teams"] if name]
+    mentioned = _mentioned_teams(text, roster)
+    if not mentioned:
+        return None
+    ranked = []
+    for item in rows:
+        home, away = item["teams"]
+        if not all(same_team(name, home) or same_team(name, away) for name in mentioned):
+            continue
+        if not _score_fits(text, home, away):
+            continue
+        present = any(
+            _normalize_note_text(got) == _normalize_note_text(text)
+            for got in item["cells"].values()
+            if got
+        )
+        ranked.append((present, len(mentioned), -item["row"], item))
+    if not ranked:
+        return None
+    ranked.sort(reverse=True)
+    if ranked[0][0] or len(ranked) == 1:
+        return ranked[0][3]
+    return None
+
+
+def sync_archive_notes(period, archive):
+    """賽事筆記的想法和比分，跟時段觀察同一場對齊。"""
+    games = _period_games(period)
+    header_row, title_col = _archive_layout(archive)
+    if not header_row or not title_col or not games:
+        return
+    columns = {}
+    for label in NOTE_LABELS:
+        col = _named_column(archive, header_row, label, create=False)
+        if col:
+            columns[label] = col
+    if not columns:
+        return
+    rows = []
+    for row in range(header_row + 1, (archive.max_row or header_row) + 1):
+        title = str(archive.cell(row, title_col).value or "").strip()
+        key = _title_key(title)
+        if key is None:
+            continue
+        cells = {}
+        for label, col in columns.items():
+            value = archive.cell(row, col).value
+            cells[label] = _normalize_note_text(value) if isinstance(value, str) else ""
+        rows.append({
+            "row": row,
+            "key": key,
+            "teams": teams_from_title(title),
+            "cells": cells,
+        })
+    if not rows:
+        return
+
+    def find_row(game):
+        hits = [
+            item for item in rows
+            if _same_game(item["key"], item["teams"], game["key"], game["teams"])
+        ]
+        if len(hits) == 1:
+            return hits[0]
+        for item in hits:
+            if item["key"] == game["key"]:
+                return item
+        return None
+
+    plan = {item["row"]: {} for item in rows}
+    claimed = set()
+    for game in games:
+        target = find_row(game)
+        if target is None:
+            continue
+        for label, text in game["notes"].items():
+            if label not in columns or not text:
+                continue
+            plan[target["row"]][label] = text
+            claimed.add(_compact(text))
+    for item in rows:
+        for label, text in item["cells"].items():
+            if not text or _compact(text) in claimed or _is_placeholder_result(text):
+                continue
+            target = _best_archive_row(text, rows)
+            if target is None:
+                continue
+            dest = "比賽結果" if _score_items(text) and "比賽結果" in columns else label
+            if plan[target["row"]].get(dest):
+                continue
+            plan[target["row"]][dest] = text
+            claimed.add(_compact(text))
+    for item in rows:
+        home, away = item["teams"]
+        for label, text in item["cells"].items():
+            if not text or _compact(text) in claimed or label in plan[item["row"]]:
+                continue
+            if _is_placeholder_result(text) or _score_items(text):
+                continue
+            mentioned = _mentioned_teams(text, [name for row in rows for name in row["teams"] if name])
+            if mentioned and not all(same_team(name, home) or same_team(name, away) for name in mentioned):
+                continue
+            if not _score_fits(text, home, away):
+                continue
+            plan[item["row"]][label] = text
+            claimed.add(_compact(text))
+    for item in rows:
+        for label, col in columns.items():
+            wanted = plan[item["row"]].get(label)
+            current = item["cells"].get(label) or ""
+            if wanted:
+                if _normalize_note_text(current) != _normalize_note_text(wanted):
+                    _assign(archive.cell(item["row"], col), wanted)
+            elif current:
+                _assign(archive.cell(item["row"], col), None)
+
+
 def order_note_archive(ws):
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
@@ -1542,9 +1703,12 @@ def fill_archive_verdicts(ws, game_notes=None):
 
 
 def present_newest_first(wb):
-    if "時段觀察" in getattr(wb, "sheetnames", []):
+    names = getattr(wb, "sheetnames", [])
+    if "時段觀察" in names:
         order_period_sheet(wb["時段觀察"])
-    if "賽事筆記" in getattr(wb, "sheetnames", []):
+    if "時段觀察" in names and "賽事筆記" in names:
+        sync_archive_notes(wb["時段觀察"], wb["賽事筆記"])
+    if "賽事筆記" in names:
         order_note_archive(wb["賽事筆記"])
 
 

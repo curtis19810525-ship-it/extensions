@@ -636,6 +636,78 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(period["B7"].value, sentence)
         self.assertFalse(period["B8"].value)
 
+    def test_archive_notes_follow_the_period_sheet(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        blocks = [
+            (3, "12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)", "", "", ""),
+            (8, "12-03 09:00 奧蘭多魔術 @ 達拉斯獨行俠(主)", "", "", ""),
+            (13, "12-01 09:00 聖安東尼奧馬刺 @ 密爾瓦基公鹿(主)", "馬刺55%讓分13-50大降至8-75（不合理）所以我覺得公鹿有機會", "", ""),
+            (18, "11-30 05:00 洛杉磯湖人 @ 曼斐斯灰熊(主)", "湖人金流60%4-25升至5+50，覺得湖人有機會", "", ""),
+            (23, "11-30 07:00 奧蘭多魔術 @ 底特律活塞(主)", "活塞67%讓分5+75降至4，魔術33%覺得魔術有機會", "（客）魔術108/（主）活塞101，（客）魔術贏7分，讓分沒過", ""),
+            (28, "11-30 07:00 亞特蘭大老鷹 @ 紐約尼克(主)", "尼克53%讓分6-75降至老鷹有機會", "", "老鷹贏了"),
+        ]
+        for row, title, pre, result, after in blocks:
+            period.cell(row, 1, title)
+            period.cell(row + 1, 1, "賽前想法")
+            period.cell(row + 1, 2, pre or None)
+            period.cell(row + 2, 1, "比賽結果")
+            period.cell(row + 2, 2, result or None)
+            period.cell(row + 3, 1, "賽後想法")
+            period.cell(row + 3, 2, after or None)
+        archive = wb.create_sheet("賽事筆記")
+        archive["A1"] = "場次"
+        archive["B1"] = "賽前想法"
+        archive["C1"] = "賽前預測"
+        archive["D1"] = "比賽結果"
+        archive["E1"] = "預測結果"
+        archive["F1"] = "賽後想法"
+        misplaced = [
+            ("12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)", "湖人金流60%4-25升至5+50，覺得湖人有機會", "黃蜂讓2分", "", ""),
+            ("12-03 09:00 奧蘭多魔術 @ 達拉斯獨行俠(主)", "尼克53%讓分6-75降至老鷹有機會", "", "（客）魔術108/（主）活塞101，（客）魔術贏7分，讓分沒過", ""),
+            ("12-01 09:00 聖安東尼奧馬刺 @ 密爾瓦基公鹿(主)", "", "", "", ""),
+            ("11-30 05:00 洛杉磯湖人 @ 曼斐斯灰熊(主)", "", "", "", "這場沒寫隊名"),
+            ("11-30 07:00 奧蘭多魔術 @ 底特律活塞(主)", "", "", "", ""),
+            ("11-30 07:00 亞特蘭大老鷹 @ 紐約尼克(主)", "活塞67%讓分5+75降至4，魔術33%覺得魔術有機會", "", "", ""),
+        ]
+        for offset, (title, pre, pick_text, result, after) in enumerate(misplaced):
+            row = 2 + offset
+            archive.cell(row, 1, title)
+            archive.cell(row, 2, pre or None)
+            archive.cell(row, 3, pick_text or None)
+            archive.cell(row, 4, result or None)
+            archive.cell(row, 6, after or None)
+
+        pick.present_newest_first(wb)
+
+        found = {}
+        for row in range(2, archive.max_row + 1):
+            title = str(archive.cell(row, 1).value or "")
+            found[title] = {
+                "想法": archive.cell(row, 2).value,
+                "預測": archive.cell(row, 3).value,
+                "結果": archive.cell(row, 4).value,
+                "賽後": archive.cell(row, 6).value,
+            }
+        hornets = found["12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)"]
+        self.assertFalse(hornets["想法"])
+        self.assertEqual(hornets["預測"], "黃蜂讓2分")
+        mavs = found["12-03 09:00 奧蘭多魔術 @ 達拉斯獨行俠(主)"]
+        self.assertFalse(mavs["想法"])
+        self.assertFalse(mavs["結果"])
+        bucks = found["12-01 09:00 聖安東尼奧馬刺 @ 密爾瓦基公鹿(主)"]
+        self.assertIn("公鹿有機會", bucks["想法"])
+        lakers = found["11-30 05:00 洛杉磯湖人 @ 曼斐斯灰熊(主)"]
+        self.assertIn("湖人金流", lakers["想法"])
+        self.assertEqual(lakers["賽後"], "這場沒寫隊名")
+        magic = found["11-30 07:00 奧蘭多魔術 @ 底特律活塞(主)"]
+        self.assertIn("魔術33%", magic["想法"])
+        self.assertIn("魔術108", magic["結果"])
+        hawks = found["11-30 07:00 亞特蘭大老鷹 @ 紐約尼克(主)"]
+        self.assertIn("尼克53%", hawks["想法"])
+        self.assertEqual(hawks["賽後"], "老鷹贏了")
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):
