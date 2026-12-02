@@ -513,6 +513,34 @@ class SheetTests(unittest.TestCase):
         ]
         self.assertFalse(any(isinstance(value, str) and "熱火124" in value for value in sixers_zone))
 
+    def test_notes_for_other_games_are_cleared_when_that_game_is_gone(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天（2026-11-30～2026-12-02）。日期由新到舊"
+        period["A3"] = "11-30 05:00 波士頓塞爾蒂克 @ 聖安東尼奧馬刺(主)"
+        period["A4"] = "時間"
+        period["A5"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["B6"] = "馬刺55%讓分13-50大降至8-75（不合理，所以我覺得公鹿有機會）"
+        period["A7"] = "比賽結果"
+        period["B7"] = "（客）灰狼116/（主）國王98，（客）灰狼贏18分，讓分過盤（客）籃網118/（主）黃蜂116，（客）籃網贏2分，讓分沒過"
+        period["A8"] = "賽後想法"
+        period["B8"] = "（客）灰狼116/（主）國王98，（客）籃網118/（主）黃蜂116"
+
+        pick.present_newest_first(wb)
+
+        self.assertEqual(period["A6"].value, "賽前想法")
+        self.assertEqual(period["A7"].value, "比賽結果")
+        self.assertEqual(period["A8"].value, "賽後想法")
+        blob = " ".join(
+            str(period.cell(row, col).value or "")
+            for row in range(3, 12)
+            for col in range(1, 6)
+        )
+        for word in ("公鹿", "灰狼", "國王", "籃網", "黃蜂"):
+            self.assertNotIn(word, blob)
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):

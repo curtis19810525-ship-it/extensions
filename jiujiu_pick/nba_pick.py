@@ -971,16 +971,23 @@ def _split_extra_notes(ws, rows):
     home, away = teams_from_title(title)
     foreign = []
     for group in _note_groups(ws, rows):
-        clubs = _clubs_in_rows(ws, group)
-        guest = next((name for role, name in clubs if role == "客"), "")
-        host = next((name for role, name in clubs if role == "主"), "")
-        if guest and host and not (same_team(host, home) and same_team(guest, away)):
+        pairs = _matchup_pairs(ws, group)
+        if not pairs:
+            continue
+        owns_all = all(
+            same_team(host, home) and same_team(guest, away)
+            for guest, host in pairs
+        )
+        if not owns_all:
             foreign.append(group)
     if not foreign:
         return rows, []
     foreign_ids = {row for group in foreign for row in group}
     kept = [row for row in rows if row not in foreign_ids]
     return kept, foreign
+
+
+_RESULT_SEGMENT = re.compile(r"[（(]客[)）].*?(?=[（(]客[)）]|$)")
 
 
 def _clubs_in_rows(ws, rows):
@@ -990,6 +997,20 @@ def _clubs_in_rows(ws, rows):
             text = str(ws.cell(row, col).value or "")
             found.extend(_RESULT_CLUB.findall(text))
     return found
+
+
+def _matchup_pairs(ws, rows):
+    pairs = []
+    for row in rows:
+        for col in range(1, 8):
+            text = str(ws.cell(row, col).value or "")
+            for segment in _RESULT_SEGMENT.findall(text):
+                clubs = _RESULT_CLUB.findall(segment)
+                guest = next((name for role, name in clubs if role == "客"), "")
+                host = next((name for role, name in clubs if role == "主"), "")
+                if guest and host and (guest, host) not in pairs:
+                    pairs.append((guest, host))
+    return pairs
 
 
 def _result_texts(ws, rows):
@@ -1087,22 +1108,35 @@ def _dedupe_note_rows(ws, rows):
             continue
         result_body = _compact(_row_body(ws, result_row))
         after_body = _compact(_row_body(ws, after_row))
-        if result_body and after_body in (result_body, result_body + result_body):
+        repeated = after_body in (result_body, result_body + result_body) or (
+            after_body and result_body and after_body in result_body
+        )
+        if result_body and repeated:
             _clear_body(ws, after_row)
 
 
 def _block_matching_notes(ws, blocks, rows):
-    clubs = _clubs_in_rows(ws, rows)
-    guest = next((name for role, name in clubs if role == "客"), "")
-    host = next((name for role, name in clubs if role == "主"), "")
-    if not guest or not host:
+    pairs = _matchup_pairs(ws, rows)
+    if len(pairs) != 1:
         return None
+    guest, host = pairs[0]
     for block in blocks:
         title = str(ws.cell(block[0], 1).value or "")
         home, away = teams_from_title(title)
         if same_team(host, home) and same_team(guest, away):
             return block
     return None
+
+
+def _drop_unmatched_note(ws, rows):
+    """對不上任何一場時，清掉文字，留下賽前想法、比賽結果、賽後想法。"""
+    for row in rows:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker in ("賽前想法", "比賽結果", "賽後想法"):
+            _clear_body(ws, row)
+        else:
+            for col in range(1, (ws.max_column or 1) + 1):
+                ws.cell(row, col).value = None
 
 
 def order_period_sheet(ws):
@@ -1140,10 +1174,13 @@ def order_period_sheet(ws):
             if target is not None and target is not kept and texts and _block_contains_texts(ws, target, texts):
                 _blank_rows(ws, extra)
                 kept.extend(extra)
-            elif target is None or target is kept:
+            elif target is not None and target is not kept:
+                target.extend(extra)
+            elif target is kept:
                 kept.extend(extra)
             else:
-                target.extend(extra)
+                _drop_unmatched_note(ws, extra)
+                kept.extend(extra)
     for row in banner_rows:
         ws.cell(row, 1).value = _banner_text(ws.cell(row, 1).value)
     ordered = list(preamble)
