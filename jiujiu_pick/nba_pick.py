@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 import re
 from copy import copy
+from datetime import date, datetime
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -804,7 +805,20 @@ def _title_key(text):
 
 
 def _quote_key(text, title_key):
-    match = QUOTE_STAMP.match(str(text or "").strip())
+    """水位列的時間。Excel 常把舊水位存成日期，畫面卻顯示成 11-30 02:02。"""
+    if isinstance(text, datetime):
+        return (text.year, text.month, text.day, text.hour, text.minute)
+    if isinstance(text, date):
+        return (text.year, text.month, text.day, 0, 0)
+    raw = str(text or "").strip()
+    iso = re.match(
+        r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?$",
+        raw,
+    )
+    if iso:
+        year, month, day, hour, minute = iso.groups()
+        return (int(year), int(month), int(day), int(hour or 0), int(minute or 0))
+    match = QUOTE_STAMP.match(raw)
     if not match:
         return None
     month, day, hour, minute = match.groups()
@@ -832,7 +846,9 @@ def _snapshot_row(ws, row, max_col):
 
 def _write_snapshot(ws, row, cells, height):
     for col, data in enumerate(cells, 1):
-        cell = ws.cell(row, col, data["value"])
+        cell = ws.cell(row, col)
+        # value 是 None 時，cell(row, col, None) 不會清掉舊值，排序後舊資料會留在原格。
+        cell.value = data["value"]
         cell.font = data["font"]
         cell.fill = data["fill"]
         cell.border = data["border"]
@@ -917,8 +933,9 @@ def _normalize_block(ws, rows, title_key):
     quotes = []
     tail = []
     for row in rows[header_at + 1:]:
-        marker = str(ws.cell(row, 1).value or "").strip()
-        if marker not in QUOTE_STOPS and _quote_key(marker, title_key) is not None:
+        raw = ws.cell(row, 1).value
+        marker = str(raw or "").strip()
+        if marker not in QUOTE_STOPS and _quote_key(raw, title_key) is not None:
             quotes.append(row)
         else:
             tail.append(row)
@@ -926,7 +943,395 @@ def _normalize_block(ws, rows, title_key):
     return rows[:header_at + 1] + quotes + tail
 
 
+_RESULT_CLUB = re.compile(r"[（(](客|主)[)）]\s*([^\d/，,；;（(\s]{1,8})")
+
+
+def _note_groups(ws, rows):
+    groups = []
+    current = None
+    for row in rows:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker == "賽前想法":
+            if current:
+                groups.append(current)
+            current = [row]
+        elif current is not None and marker in ("比賽結果", "賽後想法", ""):
+            current.append(row)
+        elif current is not None:
+            groups.append(current)
+            current = None
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _split_extra_notes(ws, rows):
+    """筆記裡的客隊、主隊對不上這場時，整段移走。第一段也一樣。"""
+    title = str(ws.cell(rows[0], 1).value or "") if rows else ""
+    home, away = teams_from_title(title)
+    foreign = []
+    for group in _note_groups(ws, rows):
+        pairs = _matchup_pairs(ws, group)
+        if not pairs:
+            continue
+        owns_all = all(
+            same_team(host, home) and same_team(guest, away)
+            for guest, host in pairs
+        )
+        if not owns_all:
+            foreign.append(group)
+    if not foreign:
+        return rows, []
+    foreign_ids = {row for group in foreign for row in group}
+    kept = [row for row in rows if row not in foreign_ids]
+    return kept, foreign
+
+
+_RESULT_SEGMENT = re.compile(r"[（(]客[)）].*?(?=[（(]客[)）]|$)")
+
+
+def _clubs_in_rows(ws, rows):
+    found = []
+    for row in rows:
+        for col in range(1, 8):
+            text = str(ws.cell(row, col).value or "")
+            found.extend(_RESULT_CLUB.findall(text))
+    return found
+
+
+def _matchup_pairs(ws, rows):
+    pairs = []
+    for row in rows:
+        for col in range(1, 8):
+            text = str(ws.cell(row, col).value or "")
+            for segment in _RESULT_SEGMENT.findall(text):
+                clubs = _RESULT_CLUB.findall(segment)
+                guest = next((name for role, name in clubs if role == "客"), "")
+                host = next((name for role, name in clubs if role == "主"), "")
+                if guest and host and (guest, host) not in pairs:
+                    pairs.append((guest, host))
+    return pairs
+
+
+def _result_texts(ws, rows):
+    texts = []
+    for row in rows:
+        for col in range(1, 8):
+            text = str(ws.cell(row, col).value or "").strip()
+            if text and _RESULT_CLUB.search(text):
+                texts.append(text)
+    return texts
+
+
+def _block_contains_texts(ws, block, texts):
+    blob = "\n".join(
+        str(ws.cell(row, col).value or "")
+        for row in block
+        for col in range(1, 8)
+    )
+    return all(text in blob for text in texts)
+
+
+def _assign(cell, value):
+    """合併儲存格除了左上角以外不能寫值。"""
+    if type(cell).__name__ == "MergedCell":
+        return
+    cell.value = value
+
+
+def _blank_rows(ws, rows):
+    last = ws.max_column or 1
+    for row in rows:
+        for col in range(1, last + 1):
+            _assign(ws.cell(row, col), None)
+
+
+def _compact(text):
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _collapse_repeat(value):
+    """同一個儲存格把比分寫了兩遍時，只留一遍。"""
+    if not isinstance(value, str):
+        return value
+    raw = value.strip()
+    compact = _compact(raw)
+    if len(compact) < 2 or len(compact) % 2:
+        return value
+    half = compact[: len(compact) // 2]
+    if compact != half + half or not _RESULT_CLUB.search(raw):
+        return value
+    seen = 0
+    kept = []
+    for char in raw:
+        if char.isspace():
+            kept.append(char)
+            continue
+        if seen < len(half) and char == half[seen]:
+            kept.append(char)
+            seen += 1
+            if seen == len(half):
+                return "".join(kept).strip()
+        else:
+            return value
+    return value
+
+
+def _row_body(ws, row):
+    last = max(ws.max_column or 2, 2)
+    parts = []
+    for col in range(2, last + 1):
+        text = ws.cell(row, col).value
+        if isinstance(text, str) and text.strip():
+            parts.append(text.strip())
+    return "\n".join(parts)
+
+
+def _clear_body(ws, row):
+    last = max(ws.max_column or 2, 2)
+    for col in range(2, last + 1):
+        _assign(ws.cell(row, col), None)
+
+
+def _dedupe_note_rows(ws, rows):
+    """賽後想法若只是把比賽結果再寫一次，清掉後面那份。"""
+    for group in _note_groups(ws, rows):
+        result_row = None
+        after_row = None
+        for row in group:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker == "比賽結果":
+                result_row = row
+            elif marker == "賽後想法":
+                after_row = row
+        if result_row is not None:
+            last = max(ws.max_column or 2, 2)
+            for col in range(2, last + 1):
+                cell = ws.cell(result_row, col)
+                collapsed = _collapse_repeat(cell.value)
+                if collapsed != cell.value:
+                    _assign(cell, collapsed or None)
+        if result_row is None or after_row is None:
+            continue
+        result_body = _compact(_row_body(ws, result_row))
+        after_body = _compact(_row_body(ws, after_row))
+        repeated = after_body in (result_body, result_body + result_body) or (
+            after_body and result_body and after_body in result_body
+        )
+        if result_body and repeated:
+            _clear_body(ws, after_row)
+
+
+def _block_matching_notes(ws, blocks, rows):
+    pairs = _matchup_pairs(ws, rows)
+    if len(pairs) != 1:
+        return None
+    guest, host = pairs[0]
+    for block in blocks:
+        title = str(ws.cell(block[0], 1).value or "")
+        home, away = teams_from_title(title)
+        if same_team(host, home) and same_team(guest, away):
+            return block
+    return None
+
+
+def _drop_unmatched_note(ws, rows):
+    """對不上任何一場時，清掉文字，留下賽前想法、比賽結果、賽後想法。"""
+    for row in rows:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker in ("賽前想法", "比賽結果", "賽後想法"):
+            _clear_body(ws, row)
+        else:
+            for col in range(1, (ws.max_column or 1) + 1):
+                _assign(ws.cell(row, col), None)
+
+
+def _normalize_note_text(text):
+    return str(text or "").replace("塞爾提克", "塞爾蒂克").strip()
+
+
+def _note_body(ws, row):
+    last = max(ws.max_column or 2, 2)
+    parts = []
+    for col in range(2, min(last, 8) + 1):
+        value = ws.cell(row, col).value
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+    return _normalize_note_text(" ".join(parts))
+
+
+def _is_placeholder_result(text):
+    compact = _compact(text).replace("－", "-").replace("—", "-")
+    return compact in {"客分-主分", "客分主分"}
+
+
+def _score_items(text):
+    items = []
+    current = ""
+    for segment in _RESULT_SEGMENT.findall(_normalize_note_text(text)):
+        clubs = _RESULT_CLUB.findall(segment)
+        guest = next((name for role, name in clubs if role == "客"), "")
+        host = next((name for role, name in clubs if role == "主"), "")
+        if guest and host and re.search(r"\d", segment):
+            if current:
+                items.append(current.strip())
+            current = segment.strip()
+        elif current:
+            current += segment.strip()
+    if current:
+        items.append(current.strip())
+    return items
+
+
+def _mentioned_teams(text, roster):
+    raw = _normalize_note_text(text)
+    found = []
+    for full in sorted(set(roster), key=len, reverse=True):
+        aliases = [full]
+        if len(full) >= 3:
+            aliases.append(full[-3:])
+        if len(full) >= 2:
+            aliases.append(full[-2:])
+        if any(len(alias) >= 2 and alias in raw for alias in aliases):
+            if not any(same_team(full, got) for got in found):
+                found.append(full)
+    return found
+
+
+def _best_note_block(text, blocks):
+    mentioned = _mentioned_teams(text, [name for block in blocks for name in block["teams"]])
+    if not mentioned:
+        return None
+    ranked = []
+    for block in blocks:
+        home, away = block["teams"]
+        if not all(same_team(name, home) or same_team(name, away) for name in mentioned):
+            continue
+        present = any(_normalize_note_text(got) == _normalize_note_text(text) for got in block["texts"])
+        ranked.append((len(mentioned), present, -block["rows"][0], block))
+    if not ranked:
+        return None
+    ranked.sort(reverse=True)
+    return ranked[0][3]
+
+
+def _set_note_body(ws, row, text):
+    if row is None:
+        return
+    locked = set()
+    for merged in ws.merged_cells.ranges:
+        if merged.min_row <= row <= merged.max_row:
+            for col in range(max(merged.min_col, 2), min(merged.max_col, 8) + 1):
+                if not (row == merged.min_row and col == merged.min_col):
+                    locked.add(col)
+    for col in range(2, 9):
+        if col in locked:
+            continue
+        _assign(ws.cell(row, col), text if col == 2 else None)
+
+
+def rehome_period_notes(ws):
+    """賽前想法和比分只留在隊名相符的那一場，對不上的清掉。"""
+    last = ws.max_row or 1
+    blocks = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    if not blocks:
+        return
+    parsed = []
+    for rows in blocks:
+        home, away = teams_from_title(ws.cell(rows[0], 1).value)
+        notes = {}
+        texts = []
+        for row in rows:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker not in ("賽前想法", "比賽結果", "賽後想法"):
+                continue
+            body = _note_body(ws, row)
+            notes[marker] = row
+            if body:
+                texts.append(body)
+        parsed.append({"rows": rows, "teams": (home, away), "notes": notes, "texts": texts})
+    plan = {id(block): {} for block in parsed}
+    used_scores = set()
+    for block in parsed:
+        for text in block["texts"]:
+            for score in _score_items(text):
+                key = _compact(score)
+                if key in used_scores:
+                    continue
+                target = _best_note_block(score, parsed)
+                if target is None or "比賽結果" not in target["notes"]:
+                    continue
+                slot = plan[id(target)]
+                if slot.get("比賽結果"):
+                    continue
+                slot["比賽結果"] = score
+                used_scores.add(key)
+    used_notes = set(used_scores)
+    for block in parsed:
+        for text in block["texts"]:
+            if _score_items(text) or _is_placeholder_result(text):
+                continue
+            key = _compact(text)
+            if key in used_notes:
+                continue
+            target = _best_note_block(text, parsed)
+            if target is None or "賽前想法" not in target["notes"]:
+                continue
+            slot = plan[id(target)]
+            if not slot.get("賽前想法"):
+                slot["賽前想法"] = text
+                used_notes.add(key)
+    for block in parsed:
+        for text in block["texts"]:
+            if _score_items(text) or _is_placeholder_result(text):
+                continue
+            key = _compact(text)
+            if key in used_notes:
+                continue
+            target = _best_note_block(text, parsed)
+            if target is None or "賽後想法" not in target["notes"]:
+                continue
+            slot = plan[id(target)]
+            if slot.get("賽前想法") == text or slot.get("賽後想法"):
+                continue
+            slot["賽後想法"] = text
+            used_notes.add(key)
+    placed = {_compact(value) for slot in plan.values() for value in slot.values() if value}
+    for block in parsed:
+        slot = plan[id(block)]
+        for label in ("賽前想法", "比賽結果", "賽後想法"):
+            row = block["notes"].get(label)
+            if row is None:
+                continue
+            current = _note_body(ws, row)
+            wanted = slot.get(label)
+            if wanted:
+                _set_note_body(ws, row, wanted)
+                continue
+            if not current or _is_placeholder_result(current):
+                _set_note_body(ws, row, None)
+                continue
+            if _compact(current) in placed:
+                _set_note_body(ws, row, None)
+                continue
+            samples = _score_items(current) or [current]
+            owner = _best_note_block(samples[0], parsed)
+            destination = "比賽結果" if _score_items(current) else label
+            if owner is not None and owner is not block and destination in owner["notes"]:
+                _set_note_body(ws, row, None)
+
+
 def order_period_sheet(ws):
+    rehome_period_notes(ws)
     last = ws.max_row or 1
     blocks = []
     preamble = []
@@ -947,11 +1352,31 @@ def order_period_sheet(ws):
     ]
     if not blocks and not banner_rows:
         return
+    ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
+    owned = []
+    for rows in ranked:
+        _dedupe_note_rows(ws, rows)
+        kept, groups = _split_extra_notes(ws, rows)
+        owned.append([kept, groups])
+    kept_blocks = [kept for kept, _groups in owned]
+    for kept, groups in owned:
+        for extra in groups:
+            target = _block_matching_notes(ws, kept_blocks, extra)
+            texts = _result_texts(ws, extra)
+            if target is not None and target is not kept and texts and _block_contains_texts(ws, target, texts):
+                _blank_rows(ws, extra)
+                kept.extend(extra)
+            elif target is not None and target is not kept:
+                target.extend(extra)
+            elif target is kept:
+                kept.extend(extra)
+            else:
+                _drop_unmatched_note(ws, extra)
+                kept.extend(extra)
     for row in banner_rows:
         ws.cell(row, 1).value = _banner_text(ws.cell(row, 1).value)
     ordered = list(preamble)
-    ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
-    for rows in ranked:
+    for rows in kept_blocks:
         ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
     _permute_rows(ws, ordered)
 
@@ -1006,7 +1431,8 @@ def _permute_columns(ws, order):
             ws.unmerge_cells(str(merged))
         for new_col, old_col in enumerate(order, 1):
             for row, data in enumerate(snaps[old_col], 1):
-                cell = ws.cell(row, new_col, data["value"])
+                cell = ws.cell(row, new_col)
+                cell.value = data["value"]
                 cell.font = data["font"]
                 cell.fill = data["fill"]
                 cell.border = data["border"]

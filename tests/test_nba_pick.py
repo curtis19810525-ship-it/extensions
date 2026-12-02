@@ -3,6 +3,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -441,6 +442,199 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(notes["B2"].value, "新場")
         self.assertEqual(notes["A3"].value, "11-20 09:00 勇士 @ 灰熊(主)")
         self.assertEqual(notes["B3"].value, "舊場")
+
+    def test_dated_quote_returns_above_the_pick_and_foreign_notes_go_home(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天（2026-11-30～2026-12-02）。日期由新到舊"
+        period["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        period["A4"] = "時間"
+        period["B4"] = "76人（主）"
+        period["C4"] = "金塊"
+        period["D4"] = "主讓分A"
+        period["E4"] = "客讓分"
+        period["A5"] = "12-02 17:02"
+        period["A6"] = "賽前預測"
+        period["B6"] = "AI推薦"
+        period["C6"] = "賽後結果"
+        period["D6"] = "預測結果"
+        period["E6"] = "我的推薦"
+        period["A7"] = "11-30 03:02"
+        period["B7"] = "44% 366人"
+        period["D7"] = "(1-25)0.95"
+        period["A8"] = "賽前想法"
+        period["A9"] = "比賽結果"
+        sentence = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        period["B9"] = sentence + sentence
+        period["A10"] = "賽後想法"
+        period["B10"] = sentence
+        period["A12"] = "賽前想法"
+        period["A13"] = "比賽結果"
+        period["B13"] = period["B9"].value
+        period["A14"] = "賽後想法"
+        period["B14"] = period["B10"].value
+        period["A17"] = "12-02 08:00 邁阿密熱火 @ 克里夫蘭騎士(主)"
+        period["A18"] = "時間"
+        period["A19"] = "賽前想法"
+
+        pick.present_newest_first(wb)
+
+        self.assertEqual(period["A3"].value, "12-03 08:00 丹佛金塊 @ 費城76人(主)")
+        self.assertEqual(
+            pick._quote_key(datetime(2026, 11, 30, 3, 2), None),
+            (2026, 11, 30, 3, 2),
+        )
+        self.assertEqual(period["A4"].value, "時間")
+        self.assertEqual(period["A5"].value, "11-30 03:02")
+        self.assertEqual(period["B5"].value, "44% 366人")
+        self.assertEqual(period["D5"].value, "(1-25)0.95")
+        self.assertEqual(period["A6"].value, "12-02 17:02")
+        self.assertEqual(period["A7"].value, "賽前預測")
+        self.assertEqual(period["B7"].value, "AI推薦")
+        titles = [period.cell(row, 1).value for row in range(1, period.max_row + 1)]
+        heat_at = titles.index("12-02 08:00 邁阿密熱火 @ 克里夫蘭騎士(主)")
+        self.assertLess(titles.index("12-03 08:00 丹佛金塊 @ 費城76人(主)"), heat_at)
+        heat_zone = [
+            period.cell(row, 2).value
+            for row in range(heat_at, period.max_row + 1)
+        ]
+        heat_hits = [
+            value for value in heat_zone
+            if isinstance(value, str) and "熱火124" in value
+        ]
+        self.assertEqual(heat_hits, [sentence])
+        for row in range(heat_at, period.max_row + 1):
+            if period.cell(row, 1).value == "賽後想法":
+                self.assertFalse(period.cell(row, 2).value)
+        sixers_zone = [
+            period.cell(row, 2).value
+            for row in range(3, heat_at)
+        ]
+        self.assertFalse(any(isinstance(value, str) and "熱火124" in value for value in sixers_zone))
+
+    def test_notes_for_other_games_are_cleared_when_that_game_is_gone(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天（2026-11-30～2026-12-02）。日期由新到舊"
+        period["A3"] = "11-30 05:00 波士頓塞爾蒂克 @ 聖安東尼奧馬刺(主)"
+        period["A4"] = "時間"
+        period["A5"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["B6"] = "馬刺55%讓分13-50大降至8-75（不合理，所以我覺得公鹿有機會）"
+        period["A7"] = "比賽結果"
+        period["B7"] = "（客）灰狼116/（主）國王98，（客）灰狼贏18分，讓分過盤（客）籃網118/（主）黃蜂116，（客）籃網贏2分，讓分沒過"
+        period["A8"] = "賽後想法"
+        period["B8"] = "（客）灰狼116/（主）國王98，（客）籃網118/（主）黃蜂116"
+
+        pick.present_newest_first(wb)
+
+        self.assertEqual(period["A6"].value, "賽前想法")
+        self.assertEqual(period["A7"].value, "比賽結果")
+        self.assertEqual(period["A8"].value, "賽後想法")
+        blob = " ".join(
+            str(period.cell(row, col).value or "")
+            for row in range(3, 12)
+            for col in range(1, 6)
+        )
+        for word in ("公鹿", "灰狼", "國王", "籃網", "黃蜂"):
+            self.assertNotIn(word, blob)
+
+    def test_notes_move_back_to_the_teams_they_name(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        rows = {
+            3: "11-30 04:30 邁阿密熱火 @ 克里夫蘭騎士(主)",
+            4: "賽前想法",
+            5: "比賽結果",
+            6: "賽後想法",
+            8: "11-30 05:00 波士頓塞爾蒂克 @ 聖安東尼奧馬刺(主)",
+            9: "賽前想法",
+            10: "比賽結果",
+            11: "賽後想法",
+            13: "11-30 10:00 明尼蘇達灰狼 @ 沙加緬度國王(主)",
+            14: "賽前想法",
+            15: "比賽結果",
+            16: "賽後想法",
+            18: "12-01 09:00 聖安東尼奧馬刺 @ 密爾瓦基公鹿(主)",
+            19: "賽前想法",
+            20: "比賽結果",
+            21: "賽後想法",
+            23: "12-03 09:00 布魯克林籃網 @ 奧克拉荷馬雷霆(主)",
+            24: "賽前想法",
+            25: "比賽結果",
+            26: "賽後想法",
+        }
+        for row, value in rows.items():
+            period.cell(row, 1).value = value
+        heat = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        wolves = "（客）灰狼116/（主）國王98，（客）灰狼贏18分，讓分過盤"
+        spurs = "馬刺55%讓分13-50大降至8-75（不合理）所以我覺得公鹿有機會"
+        period["B5"] = heat
+        period["B6"] = heat
+        period["B9"] = spurs
+        period["B10"] = wolves
+        period["B11"] = "（客）籃網118/（主）黃蜂116，（客）籃網贏2分，讓分沒過"
+        period["B14"] = "灰狼70%8+75升至10+75，但是灰狼近況佳覺得有鬼，所以國王"
+        period["B15"] = wolves
+        period["B16"] = wolves
+        period["B19"] = "尼克53%讓分6-75降至老鷹有機會"
+        period["B25"] = "客分-主分"
+
+        pick.present_newest_first(wb)
+
+        def zone(title):
+            start = next(
+                row for row in range(1, period.max_row + 1)
+                if title in str(period.cell(row, 1).value or "")
+            )
+            found = {}
+            for row in range(start + 1, period.max_row + 1):
+                marker = str(period.cell(row, 1).value or "").strip()
+                if "@" in marker:
+                    break
+                if marker in ("賽前想法", "比賽結果", "賽後想法"):
+                    found[marker] = period.cell(row, 2).value
+            return found
+
+        heat_zone = zone("邁阿密熱火")
+        self.assertEqual(heat_zone["比賽結果"], heat)
+        self.assertFalse(heat_zone["賽後想法"])
+        celtics = zone("波士頓塞爾蒂克")
+        self.assertFalse(celtics["賽前想法"])
+        self.assertFalse(celtics["比賽結果"])
+        self.assertFalse(celtics["賽後想法"])
+        wolves_zone = zone("明尼蘇達灰狼")
+        self.assertIn("灰狼70%", wolves_zone["賽前想法"])
+        self.assertEqual(wolves_zone["比賽結果"], wolves)
+        self.assertFalse(wolves_zone["賽後想法"])
+        bucks = zone("密爾瓦基公鹿")
+        self.assertEqual(bucks["賽前想法"], spurs)
+        self.assertFalse(bucks["比賽結果"])
+        nets = zone("布魯克林籃網")
+        self.assertFalse(nets["比賽結果"])
+
+    def test_clearing_a_merged_note_does_not_raise(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A3"] = "11-30 04:30 邁阿密熱火 @ 克里夫蘭騎士(主)"
+        period["A4"] = "時間"
+        period["A5"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["A7"] = "比賽結果"
+        sentence = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        period["B7"] = sentence
+        period["A8"] = "賽後想法"
+        period["B8"] = sentence
+        period.merge_cells("B8:E8")
+
+        pick.present_newest_first(wb)
+
+        self.assertEqual(period["B7"].value, sentence)
+        self.assertFalse(period["B8"].value)
 
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
