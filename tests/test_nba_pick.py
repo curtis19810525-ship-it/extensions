@@ -541,6 +541,81 @@ class SheetTests(unittest.TestCase):
         for word in ("公鹿", "灰狼", "國王", "籃網", "黃蜂"):
             self.assertNotIn(word, blob)
 
+    def test_notes_move_back_to_the_teams_they_name(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        rows = {
+            3: "11-30 04:30 邁阿密熱火 @ 克里夫蘭騎士(主)",
+            4: "賽前想法",
+            5: "比賽結果",
+            6: "賽後想法",
+            8: "11-30 05:00 波士頓塞爾蒂克 @ 聖安東尼奧馬刺(主)",
+            9: "賽前想法",
+            10: "比賽結果",
+            11: "賽後想法",
+            13: "11-30 10:00 明尼蘇達灰狼 @ 沙加緬度國王(主)",
+            14: "賽前想法",
+            15: "比賽結果",
+            16: "賽後想法",
+            18: "12-01 09:00 聖安東尼奧馬刺 @ 密爾瓦基公鹿(主)",
+            19: "賽前想法",
+            20: "比賽結果",
+            21: "賽後想法",
+            23: "12-03 09:00 布魯克林籃網 @ 奧克拉荷馬雷霆(主)",
+            24: "賽前想法",
+            25: "比賽結果",
+            26: "賽後想法",
+        }
+        for row, value in rows.items():
+            period.cell(row, 1).value = value
+        heat = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        wolves = "（客）灰狼116/（主）國王98，（客）灰狼贏18分，讓分過盤"
+        spurs = "馬刺55%讓分13-50大降至8-75（不合理）所以我覺得公鹿有機會"
+        period["B5"] = heat
+        period["B6"] = heat
+        period["B9"] = spurs
+        period["B10"] = wolves
+        period["B11"] = "（客）籃網118/（主）黃蜂116，（客）籃網贏2分，讓分沒過"
+        period["B14"] = "灰狼70%8+75升至10+75，但是灰狼近況佳覺得有鬼，所以國王"
+        period["B15"] = wolves
+        period["B16"] = wolves
+        period["B19"] = "尼克53%讓分6-75降至老鷹有機會"
+        period["B25"] = "客分-主分"
+
+        pick.present_newest_first(wb)
+
+        def zone(title):
+            start = next(
+                row for row in range(1, period.max_row + 1)
+                if title in str(period.cell(row, 1).value or "")
+            )
+            found = {}
+            for row in range(start + 1, period.max_row + 1):
+                marker = str(period.cell(row, 1).value or "").strip()
+                if "@" in marker:
+                    break
+                if marker in ("賽前想法", "比賽結果", "賽後想法"):
+                    found[marker] = period.cell(row, 2).value
+            return found
+
+        heat_zone = zone("邁阿密熱火")
+        self.assertEqual(heat_zone["比賽結果"], heat)
+        self.assertFalse(heat_zone["賽後想法"])
+        celtics = zone("波士頓塞爾蒂克")
+        self.assertFalse(celtics["賽前想法"])
+        self.assertFalse(celtics["比賽結果"])
+        self.assertFalse(celtics["賽後想法"])
+        wolves_zone = zone("明尼蘇達灰狼")
+        self.assertIn("灰狼70%", wolves_zone["賽前想法"])
+        self.assertEqual(wolves_zone["比賽結果"], wolves)
+        self.assertFalse(wolves_zone["賽後想法"])
+        bucks = zone("密爾瓦基公鹿")
+        self.assertEqual(bucks["賽前想法"], spurs)
+        self.assertFalse(bucks["比賽結果"])
+        nets = zone("布魯克林籃網")
+        self.assertFalse(nets["比賽結果"])
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):
