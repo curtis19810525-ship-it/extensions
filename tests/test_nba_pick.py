@@ -465,9 +465,10 @@ class SheetTests(unittest.TestCase):
         period["D7"] = "(1-25)0.95"
         period["A8"] = "賽前想法"
         period["A9"] = "比賽結果"
-        period["B9"] = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        sentence = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        period["B9"] = sentence + sentence
         period["A10"] = "賽後想法"
-        period["B10"] = "（客）熱火124/（主）騎士119，（客）熱火贏5分，讓分沒過"
+        period["B10"] = sentence
         period["A12"] = "賽前想法"
         period["A13"] = "比賽結果"
         period["B13"] = period["B9"].value
@@ -502,7 +503,10 @@ class SheetTests(unittest.TestCase):
             value for value in heat_zone
             if isinstance(value, str) and "熱火124" in value
         ]
-        self.assertEqual(len(heat_hits), 2)
+        self.assertEqual(heat_hits, [sentence])
+        for row in range(heat_at, period.max_row + 1):
+            if period.cell(row, 1).value == "賽後想法":
+                self.assertFalse(period.cell(row, 2).value)
         sixers_zone = [
             period.cell(row, 2).value
             for row in range(3, heat_at)

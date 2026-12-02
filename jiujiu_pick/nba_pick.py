@@ -1018,6 +1018,79 @@ def _blank_rows(ws, rows):
             ws.cell(row, col).value = None
 
 
+def _compact(text):
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _collapse_repeat(value):
+    """同一個儲存格把比分寫了兩遍時，只留一遍。"""
+    if not isinstance(value, str):
+        return value
+    raw = value.strip()
+    compact = _compact(raw)
+    if len(compact) < 2 or len(compact) % 2:
+        return value
+    half = compact[: len(compact) // 2]
+    if compact != half + half or not _RESULT_CLUB.search(raw):
+        return value
+    seen = 0
+    kept = []
+    for char in raw:
+        if char.isspace():
+            kept.append(char)
+            continue
+        if seen < len(half) and char == half[seen]:
+            kept.append(char)
+            seen += 1
+            if seen == len(half):
+                return "".join(kept).strip()
+        else:
+            return value
+    return value
+
+
+def _row_body(ws, row):
+    last = max(ws.max_column or 2, 2)
+    parts = []
+    for col in range(2, last + 1):
+        text = ws.cell(row, col).value
+        if isinstance(text, str) and text.strip():
+            parts.append(text.strip())
+    return "\n".join(parts)
+
+
+def _clear_body(ws, row):
+    last = max(ws.max_column or 2, 2)
+    for col in range(2, last + 1):
+        ws.cell(row, col).value = None
+
+
+def _dedupe_note_rows(ws, rows):
+    """賽後想法若只是把比賽結果再寫一次，清掉後面那份。"""
+    for group in _note_groups(ws, rows):
+        result_row = None
+        after_row = None
+        for row in group:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker == "比賽結果":
+                result_row = row
+            elif marker == "賽後想法":
+                after_row = row
+        if result_row is not None:
+            last = max(ws.max_column or 2, 2)
+            for col in range(2, last + 1):
+                cell = ws.cell(result_row, col)
+                collapsed = _collapse_repeat(cell.value)
+                if collapsed != cell.value:
+                    cell.value = collapsed or None
+        if result_row is None or after_row is None:
+            continue
+        result_body = _compact(_row_body(ws, result_row))
+        after_body = _compact(_row_body(ws, after_row))
+        if result_body and after_body in (result_body, result_body + result_body):
+            _clear_body(ws, after_row)
+
+
 def _block_matching_notes(ws, blocks, rows):
     clubs = _clubs_in_rows(ws, rows)
     guest = next((name for role, name in clubs if role == "客"), "")
@@ -1056,6 +1129,7 @@ def order_period_sheet(ws):
     ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
     owned = []
     for rows in ranked:
+        _dedupe_note_rows(ws, rows)
         kept, groups = _split_extra_notes(ws, rows)
         owned.append([kept, groups])
     kept_blocks = [kept for kept, _groups in owned]
