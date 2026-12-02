@@ -3,6 +3,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -441,6 +442,62 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(notes["B2"].value, "新場")
         self.assertEqual(notes["A3"].value, "11-20 09:00 勇士 @ 灰熊(主)")
         self.assertEqual(notes["B3"].value, "舊場")
+
+    def test_dated_quote_returns_above_the_pick_and_foreign_notes_go_home(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天（2026-11-30～2026-12-02）。日期由新到舊"
+        period["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        period["A4"] = "時間"
+        period["B4"] = "76人（主）"
+        period["C4"] = "金塊"
+        period["D4"] = "主讓分A"
+        period["E4"] = "客讓分"
+        period["A5"] = "12-02 17:02"
+        period["A6"] = "賽前預測"
+        period["B6"] = "AI推薦"
+        period["C6"] = "賽後結果"
+        period["D6"] = "預測結果"
+        period["E6"] = "我的推薦"
+        period["A7"] = datetime(2026, 11, 30, 2, 2)
+        period["B7"] = "44% 356人"
+        period["D7"] = "(1+75)0.95"
+        period["A8"] = "賽前想法"
+        period["A9"] = "比賽結果"
+        period["A10"] = "賽後想法"
+        period["A12"] = "賽前想法"
+        period["A13"] = "比賽結果"
+        period["B13"] = "（客）熱火124/（主）騎士119，（客）熱火贏5分"
+        period["A14"] = "賽後想法"
+        period["A17"] = "12-02 08:00 邁阿密熱火 @ 克里夫蘭騎士(主)"
+        period["A18"] = "時間"
+        period["A19"] = "賽前想法"
+
+        pick.present_newest_first(wb)
+
+        self.assertEqual(period["A3"].value, "12-03 08:00 丹佛金塊 @ 費城76人(主)")
+        self.assertEqual(period["A4"].value, "時間")
+        self.assertEqual(period["A5"].value, datetime(2026, 11, 30, 2, 2))
+        self.assertEqual(period["B5"].value, "44% 356人")
+        self.assertEqual(period["D5"].value, "(1+75)0.95")
+        self.assertEqual(period["A6"].value, "12-02 17:02")
+        self.assertEqual(period["A7"].value, "賽前預測")
+        self.assertEqual(period["B7"].value, "AI推薦")
+        self.assertEqual(period["A8"].value, "賽前想法")
+        titles = [period.cell(row, 1).value for row in range(1, period.max_row + 1)]
+        heat_at = titles.index("12-02 08:00 邁阿密熱火 @ 克里夫蘭騎士(主)")
+        self.assertLess(titles.index("12-03 08:00 丹佛金塊 @ 費城76人(主)"), heat_at)
+        heat_zone = [
+            period.cell(row, 2).value
+            for row in range(heat_at, period.max_row + 1)
+        ]
+        self.assertTrue(any(isinstance(value, str) and "熱火124" in value for value in heat_zone))
+        sixers_zone = [
+            period.cell(row, 2).value
+            for row in range(3, heat_at)
+        ]
+        self.assertFalse(any(isinstance(value, str) and "熱火124" in value for value in sixers_zone))
 
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-

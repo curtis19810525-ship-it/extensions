@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 import re
 from copy import copy
+from datetime import date, datetime
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -804,7 +805,20 @@ def _title_key(text):
 
 
 def _quote_key(text, title_key):
-    match = QUOTE_STAMP.match(str(text or "").strip())
+    """水位列的時間。Excel 常把舊水位存成日期，畫面卻顯示成 11-30 02:02。"""
+    if isinstance(text, datetime):
+        return (text.year, text.month, text.day, text.hour, text.minute)
+    if isinstance(text, date):
+        return (text.year, text.month, text.day, 0, 0)
+    raw = str(text or "").strip()
+    iso = re.match(
+        r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?$",
+        raw,
+    )
+    if iso:
+        year, month, day, hour, minute = iso.groups()
+        return (int(year), int(month), int(day), int(hour or 0), int(minute or 0))
+    match = QUOTE_STAMP.match(raw)
     if not match:
         return None
     month, day, hour, minute = match.groups()
@@ -917,13 +931,51 @@ def _normalize_block(ws, rows, title_key):
     quotes = []
     tail = []
     for row in rows[header_at + 1:]:
-        marker = str(ws.cell(row, 1).value or "").strip()
-        if marker not in QUOTE_STOPS and _quote_key(marker, title_key) is not None:
+        raw = ws.cell(row, 1).value
+        marker = str(raw or "").strip()
+        if marker not in QUOTE_STOPS and _quote_key(raw, title_key) is not None:
             quotes.append(row)
         else:
             tail.append(row)
     quotes.sort(key=lambda row: _quote_key(ws.cell(row, 1).value, title_key))
     return rows[:header_at + 1] + quotes + tail
+
+
+_RESULT_CLUB = re.compile(r"[（(](客|主)[)）]\s*([^\d/，,；;（(\s]{1,8})")
+
+
+def _split_extra_notes(ws, rows):
+    """一場裡面出現第二個「賽前想法」時，多半是上一場的筆記被留在這裡。"""
+    seen = 0
+    for index, row in enumerate(rows):
+        if str(ws.cell(row, 1).value or "").strip() == "賽前想法":
+            seen += 1
+            if seen == 2:
+                return rows[:index], rows[index:]
+    return rows, []
+
+
+def _clubs_in_rows(ws, rows):
+    found = []
+    for row in rows:
+        for col in range(1, 8):
+            text = str(ws.cell(row, col).value or "")
+            found.extend(_RESULT_CLUB.findall(text))
+    return found
+
+
+def _block_matching_notes(ws, blocks, rows):
+    clubs = _clubs_in_rows(ws, rows)
+    guest = next((name for role, name in clubs if role == "客"), "")
+    host = next((name for role, name in clubs if role == "主"), "")
+    if not guest or not host:
+        return None
+    for block in blocks:
+        title = str(ws.cell(block[0], 1).value or "")
+        home, away = teams_from_title(title)
+        if same_team(host, home) and same_team(guest, away):
+            return block
+    return None
 
 
 def order_period_sheet(ws):
@@ -947,11 +999,24 @@ def order_period_sheet(ws):
     ]
     if not blocks and not banner_rows:
         return
+    ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
+    owned = []
+    for rows in ranked:
+        kept, extra = _split_extra_notes(ws, rows)
+        owned.append([kept, extra])
+    kept_blocks = [kept for kept, _extra in owned]
+    for kept, extra in owned:
+        if not extra:
+            continue
+        target = _block_matching_notes(ws, kept_blocks, extra)
+        if target is None or target is kept:
+            kept.extend(extra)
+        else:
+            target.extend(extra)
     for row in banner_rows:
         ws.cell(row, 1).value = _banner_text(ws.cell(row, 1).value)
     ordered = list(preamble)
-    ranked = sorted(blocks, key=lambda rows: _display_key(_title_key(ws.cell(rows[0], 1).value)))
-    for rows in ranked:
+    for rows in kept_blocks:
         ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
     _permute_rows(ws, ordered)
 
