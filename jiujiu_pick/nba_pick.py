@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
+import time
+import urllib.request
 from copy import copy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -542,6 +546,7 @@ def label_spread_headers(ws, pick_row: int):
 
 
 def render_pick(ws, title, row, game_notes, last_col=None):
+    fill_sheet_finals(ws)
     label_spread_headers(ws, row)
     home, away, signed, suffix, on_home = read_latest_line(ws, row)
     options = menu_options(home, away, signed, suffix, on_home)
@@ -1310,6 +1315,209 @@ def clear_recommendation_echoes(ws):
                 _set_note_body(ws, row, None)
 
 
+ABBR_NAME = {
+    "ATL": "老鷹", "BOS": "塞爾蒂克", "BKN": "籃網", "CHA": "黃蜂",
+    "CHI": "公牛", "CLE": "騎士", "DAL": "獨行俠", "DEN": "金塊",
+    "DET": "活塞", "GS": "勇士", "GSW": "勇士", "HOU": "火箭",
+    "IND": "溜馬", "LAC": "快艇", "LAL": "湖人", "MEM": "灰熊",
+    "MIA": "熱火", "MIL": "公鹿", "MIN": "灰狼", "NO": "鵜鶘",
+    "NOP": "鵜鶘", "NY": "尼克", "NYK": "尼克", "OKC": "雷霆",
+    "ORL": "魔術", "PHI": "76人", "PHX": "太陽", "POR": "拓荒者",
+    "SAC": "國王", "SA": "馬刺", "SAS": "馬刺", "TOR": "暴龍",
+    "UTA": "爵士", "UTAH": "爵士", "WAS": "巫師", "WSH": "巫師",
+}
+_FINALS_CACHE = None
+
+
+def _cover_tail(margin, home_spread):
+    """正的 home_spread 代表主隊讓分。過盤指讓分方有過。"""
+    if home_spread is None:
+        return ""
+    spread = float(home_spread)
+    if spread > 0:
+        diff = float(margin) - spread
+    elif spread < 0:
+        diff = -float(margin) - abs(spread)
+    else:
+        diff = float(margin)
+    if abs(diff) < 0.01:
+        return "，讓分走盤"
+    if diff > 0:
+        return "，讓分過盤"
+    return "，讓分沒過"
+
+
+def result_sentence(home, away, home_score, away_score, home_spread=None):
+    margin = int(home_score) - int(away_score)
+    if margin > 0:
+        who = f"（主）{home}贏{margin}分"
+    elif margin < 0:
+        who = f"（客）{away}贏{-margin}分"
+    else:
+        who = "平手"
+    return (
+        f"（客）{away}{int(away_score)}/（主）{home}{int(home_score)}，"
+        f"{who}{_cover_tail(margin, home_spread)}"
+    )
+
+
+def finals_from_scoreboard(payload):
+    finals = []
+    for event in payload.get("events") or []:
+        competitions = event.get("competitions") or []
+        if not competitions:
+            continue
+        comp = competitions[0]
+        status = (comp.get("status") or {}).get("type") or {}
+        if not status.get("completed"):
+            continue
+        home = away = None
+        home_score = away_score = None
+        for side in comp.get("competitors") or []:
+            abbr = str((side.get("team") or {}).get("abbreviation") or "").upper()
+            name = ABBR_NAME.get(abbr)
+            try:
+                score = int(side.get("score"))
+            except (TypeError, ValueError):
+                score = None
+            if side.get("homeAway") == "home":
+                home, home_score = name, score
+            else:
+                away, away_score = name, score
+        if home and away and home_score is not None and away_score is not None:
+            finals.append({
+                "home": home,
+                "away": away,
+                "home_score": home_score,
+                "away_score": away_score,
+            })
+    return finals
+
+
+def _closing_home_spread(ws, rows):
+    pick_row = None
+    for row in rows:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker == PICK_LABEL or marker in NOTE_LABELS:
+            pick_row = row
+            break
+    if pick_row is None:
+        return None
+    _home, _away, signed, _suffix, _on_home = read_latest_line(ws, pick_row)
+    if signed is None:
+        return None
+    return float(signed)
+
+
+def _iter_game_blocks(ws):
+    blocks = []
+    current = None
+    for row in range(1, (ws.max_row or 1) + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    return blocks
+
+
+def apply_finals(ws, finals):
+    """完賽比分寫進對得上、而且比賽結果還是空的那一場。"""
+    written = []
+    for rows in _iter_game_blocks(ws):
+        title = str(ws.cell(rows[0], 1).value or "")
+        home, away = teams_from_title(title)
+        result_row = None
+        for row in rows:
+            if str(ws.cell(row, 1).value or "").strip() == "比賽結果":
+                result_row = row
+                break
+        if result_row is None or _note_body(ws, result_row):
+            continue
+        final = next(
+            (
+                item for item in finals
+                if same_team(home, item["home"]) and same_team(away, item["away"])
+            ),
+            None,
+        )
+        if final is None:
+            continue
+        sentence = result_sentence(
+            final["home"],
+            final["away"],
+            final["home_score"],
+            final["away_score"],
+            _closing_home_spread(ws, rows),
+        )
+        _set_note_body(ws, result_row, sentence)
+        written.append((title, sentence))
+    return written
+
+
+def _sheet_score_days(ws):
+    days = []
+    for row in range(1, (ws.max_row or 1) + 1):
+        key = _title_key(ws.cell(row, 1).value)
+        if not key:
+            continue
+        year, month, day = key[:3]
+        current = date(int(year), int(month), int(day))
+        for item in (current, current - timedelta(days=1)):
+            if item not in days:
+                days.append(item)
+    return days
+
+
+def fetch_scoreboard(day):
+    url = (
+        "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+        f"?dates={day:%Y%m%d}"
+    )
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def load_espn_finals(ws):
+    finals = []
+    seen = set()
+    for day in _sheet_score_days(ws):
+        try:
+            payload = fetch_scoreboard(day)
+        except Exception:
+            continue
+        for item in finals_from_scoreboard(payload):
+            key = (item["away"], item["home"], item["away_score"], item["home_score"])
+            if key in seen:
+                continue
+            seen.add(key)
+            finals.append(item)
+    return finals
+
+
+def fill_sheet_finals(ws):
+    """抓已結束的比分，補進空白的比賽結果。十五分鐘內不重複抓。"""
+    global _FINALS_CACHE
+    if os.environ.get("NBA_AUTO_FINALS", "1") == "0":
+        return []
+    now = time.time()
+    cached = _FINALS_CACHE
+    if cached and now - cached[0] < 900:
+        finals = cached[1]
+    else:
+        try:
+            finals = load_espn_finals(ws)
+        except Exception:
+            return []
+        _FINALS_CACHE = (now, finals)
+    if not finals:
+        return []
+    return apply_finals(ws, finals)
+
+
 def fill_empty_results(ws, specs):
     """比賽結果還是空的，而且隊名對得上時，補上完賽比分。已有比分的不覆蓋。"""
     written = []
@@ -1847,6 +2055,7 @@ def fill_archive_verdicts(ws, game_notes=None):
 def present_newest_first(wb):
     names = getattr(wb, "sheetnames", [])
     if "時段觀察" in names:
+        fill_sheet_finals(wb["時段觀察"])
         order_period_sheet(wb["時段觀察"])
     if "時段觀察" in names and "賽事筆記" in names:
         sync_archive_notes(wb["時段觀察"], wb["賽事筆記"])
@@ -1895,8 +2104,8 @@ def archive_picks(wb, game_notes):
             rows[title_text] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
-    fill_archive_verdicts(ws, game_notes)
     present_newest_first(wb)
+    fill_archive_verdicts(ws, game_notes)
     fit_note_archive(ws)
 
 

@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 import importlib.util
+import os
 import sys
 import tempfile
 import unittest
+
+os.environ["NBA_AUTO_FINALS"] = "0"
 from datetime import datetime
 from pathlib import Path
 
@@ -789,6 +792,82 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["B4"].value, "看好金塊")
         self.assertIn("灰熊89", ws["B9"].value)
         self.assertNotIn("不該蓋掉", ws["B9"].value)
+
+    def test_finished_score_fills_a_game_that_already_has_a_pick(self):
+        payload = {
+            "events": [
+                {
+                    "competitions": [
+                        {
+                            "status": {"type": {"completed": True}},
+                            "competitors": [
+                                {"homeAway": "home", "score": "119", "team": {"abbreviation": "PHI"}},
+                                {"homeAway": "away", "score": "103", "team": {"abbreviation": "DEN"}},
+                            ],
+                        }
+                    ]
+                },
+                {
+                    "competitions": [
+                        {
+                            "status": {"type": {"completed": False}},
+                            "competitors": [
+                                {"homeAway": "home", "score": "0", "team": {"abbreviation": "BOS"}},
+                                {"homeAway": "away", "score": "0", "team": {"abbreviation": "CHA"}},
+                            ],
+                        }
+                    ]
+                },
+            ]
+        }
+        finals = pick.finals_from_scoreboard(payload)
+        self.assertEqual(finals, [{
+            "home": "76人",
+            "away": "金塊",
+            "home_score": 119,
+            "away_score": 103,
+        }])
+        self.assertEqual(
+            pick.result_sentence("76人", "金塊", 119, 103, -8),
+            "（客）金塊103/（主）76人119，（主）76人贏16分，讓分沒過",
+        )
+        self.assertEqual(
+            pick.result_sentence("塞爾蒂克", "黃蜂", 105, 99, 12),
+            "（客）黃蜂99/（主）塞爾蒂克105，（主）塞爾蒂克贏6分，讓分沒過",
+        )
+        self.assertEqual(
+            pick.result_sentence("活塞", "灰熊", 97, 89, 4),
+            "（客）灰熊89/（主）活塞97，（主）活塞贏8分，讓分過盤",
+        )
+        self.assertIn("讓分走盤", pick.result_sentence("活塞", "灰熊", 97, 89, 8))
+        self.assertEqual(
+            pick.result_sentence("活塞", "灰熊", 97, 89),
+            "（客）灰熊89/（主）活塞97，（主）活塞贏8分",
+        )
+        wb = Workbook()
+        ws = wb.active
+        ws["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["A4"] = "時間"
+        ws["B4"] = "76人（主）"
+        ws["C4"] = "金塊"
+        ws["D4"] = "76人受讓"
+        ws["A5"] = "12-03 07:02"
+        ws["D5"] = "(8)0.95"
+        ws["A6"] = "賽前預測"
+        ws["E6"] = "我的推薦"
+        ws["E7"] = "金塊讓8分+50"
+        ws["A8"] = "賽前想法"
+        ws["B8"] = "看好金塊"
+        ws["A9"] = "比賽結果"
+        ws["A10"] = "賽後想法"
+        written = pick.apply_finals(ws, finals)
+        self.assertEqual(len(written), 1)
+        self.assertEqual(ws["B9"].value, "（客）金塊103/（主）76人119，（主）76人贏16分，讓分沒過")
+        self.assertEqual(ws["B8"].value, "看好金塊")
+        self.assertEqual(ws["E7"].value, "金塊讓8分+50")
+        again = pick.apply_finals(ws, finals)
+        self.assertEqual(again, [])
+        self.assertEqual(pick.fill_sheet_finals(ws), [])
 
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
