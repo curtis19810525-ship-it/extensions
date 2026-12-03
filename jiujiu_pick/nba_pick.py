@@ -51,6 +51,7 @@ TITLE_WIDTH = 16
 THOUGHT_WIDTH = 48
 PICK_FONT = Font(size=18, color="000000")
 PICK_WIDTH = 12
+VERDICT_WIDTH = 14
 THICK_BOTTOM = Side(style="thick", color="000000")
 NOTE_HEADERS = ("賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 ARCHIVE_HEADERS = ("場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
@@ -798,6 +799,13 @@ def fit_note_archive(ws):
         elif header_name == "賽前預測":
             ws.column_dimensions[letter].width = PICK_WIDTH
             widths[col] = PICK_WIDTH
+        elif header_name == "預測結果":
+            ws.column_dimensions[letter].width = VERDICT_WIDTH
+            widths[col] = VERDICT_WIDTH
+            ws.cell(header_row, col).alignment = CENTER
+        elif header_name == "賽後想法":
+            ws.column_dimensions[letter].width = THOUGHT_WIDTH
+            widths[col] = THOUGHT_WIDTH
         else:
             widths[col] = _column_width(ws, col)
     title_letter = get_column_letter(title_col)
@@ -829,6 +837,9 @@ def fit_note_archive(ws):
                 cell.font = PICK_FONT
                 cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 fitted = widths[col] * 11.0 / PICK_FONT.size
+            elif header_name == "預測結果":
+                cell.alignment = CENTER
+                fitted = widths[col]
             else:
                 cell.alignment = NOTE_ALIGN
                 fitted = widths[col]

@@ -430,6 +430,10 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["A2"].value, "12-3 08:00\n丹佛金塊@\n76人（主）")
         self.assertEqual(ws.column_dimensions["B"].width, 48)
         self.assertEqual(ws.column_dimensions["C"].width, 12)
+        self.assertEqual(ws.column_dimensions["E"].width, 14)
+        self.assertEqual(ws["E2"].alignment.horizontal, "center")
+        self.assertEqual(ws["E2"].alignment.vertical, "center")
+        self.assertEqual(ws.column_dimensions["F"].width, 48)
         self.assertEqual(ws["C2"].font.size, 18)
         self.assertTrue(ws["C2"].alignment.wrap_text)
         self.assertEqual(
