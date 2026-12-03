@@ -1310,6 +1310,38 @@ def clear_recommendation_echoes(ws):
                 _set_note_body(ws, row, None)
 
 
+def fill_empty_results(ws, specs):
+    """比賽結果還是空的，而且隊名對得上時，補上完賽比分。已有比分的不覆蓋。"""
+    written = []
+    last = ws.max_row or 1
+    blocks = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    for rows in blocks:
+        title = str(ws.cell(rows[0], 1).value or "")
+        home, away = teams_from_title(title)
+        result_row = None
+        for row in rows:
+            if str(ws.cell(row, 1).value or "").strip() == "比賽結果":
+                result_row = row
+                break
+        if result_row is None or _note_body(ws, result_row):
+            continue
+        for away_name, home_name, sentence in specs:
+            if same_team(away, away_name) and same_team(home, home_name):
+                _set_note_body(ws, result_row, sentence)
+                written.append((title, sentence))
+                break
+    return written
+
+
 def rehome_period_notes(ws):
     """賽前想法和比分只留在隊名相符的那一場，對不上的清掉。"""
     last = ws.max_row or 1

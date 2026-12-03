@@ -767,6 +767,29 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(body("達拉斯獨行俠", "賽前想法"), "覺得獨行俠有機會")
         self.assertEqual(body("達拉斯獨行俠", "賽後想法"), "獨行俠受讓2分贏75")
 
+    def test_fill_empty_results_skips_a_score_already_there(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["A4"] = "賽前想法"
+        ws["B4"] = "看好金塊"
+        ws["A5"] = "比賽結果"
+        ws["A6"] = "賽後想法"
+        ws["A8"] = "12-03 08:00 曼斐斯灰熊 @ 底特律活塞(主)"
+        ws["A9"] = "比賽結果"
+        ws["B9"] = "（客）灰熊89/（主）活塞97，（主）活塞贏8分，讓分過盤"
+        specs = [
+            ("金塊", "76人", "（客）金塊103/（主）76人119，（主）76人贏16分，讓分沒過"),
+            ("灰熊", "活塞", "不該蓋掉"),
+        ]
+        written = pick.fill_empty_results(ws, specs)
+        self.assertEqual(len(written), 1)
+        self.assertIn("金塊103", ws["B5"].value)
+        self.assertEqual(ws["B4"].value, "看好金塊")
+        self.assertIn("灰熊89", ws["B9"].value)
+        self.assertNotIn("不該蓋掉", ws["B9"].value)
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):
