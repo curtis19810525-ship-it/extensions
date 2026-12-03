@@ -1230,6 +1230,86 @@ def _set_note_body(ws, row, text):
         _assign(ws.cell(row, col), text if col == 2 else None)
 
 
+def _recommendation_keys(ws, rows):
+    """這一場 AI推薦、我的推薦實際選到的句子。"""
+    header = None
+    for row in rows:
+        if str(ws.cell(row, 1).value or "").strip() == PICK_LABEL:
+            header = row
+            break
+    if header is None:
+        return set()
+    columns = []
+    for col in range(2, 8):
+        name = str(ws.cell(header, col).value or "").strip()
+        if name in (AI_KEY, MINE_KEY, LEGACY_KEY):
+            columns.append(col)
+    if not columns:
+        columns = [2, 5]
+    value_row = None
+    seen = False
+    for row in rows:
+        if row == header:
+            seen = True
+            continue
+        if not seen:
+            continue
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker in NOTE_LABELS or marker in QUOTE_STOPS or _title_key(marker) is not None:
+            break
+        value_row = row
+        break
+    if value_row is None:
+        return set()
+    keys = set()
+    for col in columns:
+        value = ws.cell(value_row, col).value
+        if not isinstance(value, str) or not value.strip():
+            continue
+        text = value.strip()
+        if parse_pick(text):
+            keys.add(_compact(text))
+            base = base_pick(text)
+            if base:
+                keys.add(_compact(base))
+    return keys
+
+
+def _is_pick_echo(text, keys):
+    raw = _compact(text)
+    if not raw or not keys:
+        return False
+    if raw in keys:
+        return True
+    base = _compact(base_pick(text))
+    return bool(base) and base in keys
+
+
+def clear_recommendation_echoes(ws):
+    """選項只留在我的推薦，不要抄進賽前想法或賽後想法。"""
+    last = ws.max_row or 1
+    blocks = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    for rows in blocks:
+        keys = _recommendation_keys(ws, rows)
+        if not keys:
+            continue
+        for row in rows:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker not in ("賽前想法", "賽後想法"):
+                continue
+            if _is_pick_echo(_note_body(ws, row), keys):
+                _set_note_body(ws, row, None)
+
+
 def rehome_period_notes(ws):
     """賽前想法和比分只留在隊名相符的那一場，對不上的清掉。"""
     last = ws.max_row or 1
@@ -1328,6 +1408,7 @@ def rehome_period_notes(ws):
             destination = "比賽結果" if _score_items(current) else label
             if owner is not None and owner is not block and destination in owner["notes"]:
                 _set_note_body(ws, row, None)
+    clear_recommendation_echoes(ws)
 
 
 def order_period_sheet(ws):
@@ -1397,20 +1478,30 @@ def _score_fits(text, home, away):
 def _period_games(ws):
     games = []
     current = None
+    rows = None
     for row in range(1, (ws.max_row or 1) + 1):
         text = str(ws.cell(row, 1).value or "").strip()
         if _title_key(text) is not None:
+            if current is not None and rows is not None:
+                current["picks"] = _recommendation_keys(ws, rows)
             current = {
                 "key": _title_key(text),
                 "teams": teams_from_title(text),
                 "notes": {},
+                "picks": set(),
             }
+            rows = [row]
             games.append(current)
             continue
-        if current is not None and text in NOTE_LABELS:
+        if current is None:
+            continue
+        rows.append(row)
+        if text in NOTE_LABELS:
             body = _note_body(ws, row)
-            if body:
+            if body and not _is_pick_echo(body, _recommendation_keys(ws, rows)):
                 current["notes"][text] = body
+    if current is not None and rows is not None:
+        current["picks"] = _recommendation_keys(ws, rows)
     return games
 
 
@@ -1473,11 +1564,23 @@ def sync_archive_notes(period, archive):
         for label, col in columns.items():
             value = archive.cell(row, col).value
             cells[label] = _normalize_note_text(value) if isinstance(value, str) else ""
+        picks = set()
+        for name in (AI_KEY, MINE_KEY, LEGACY_KEY):
+            col = _named_column(archive, header_row, name, create=False)
+            if not col:
+                continue
+            chosen = archive.cell(row, col).value
+            if isinstance(chosen, str) and parse_pick(chosen):
+                picks.add(_compact(chosen.strip()))
+                base = base_pick(chosen)
+                if base:
+                    picks.add(_compact(base))
         rows.append({
             "row": row,
             "key": key,
             "teams": teams_from_title(title),
             "cells": cells,
+            "picks": picks,
         })
     if not rows:
         return
@@ -1500,14 +1603,19 @@ def sync_archive_notes(period, archive):
         target = find_row(game)
         if target is None:
             continue
+        target["picks"].update(game.get("picks") or set())
         for label, text in game["notes"].items():
             if label not in columns or not text:
+                continue
+            if label in ("賽前想法", "賽後想法") and _is_pick_echo(text, game.get("picks")):
                 continue
             plan[target["row"]][label] = text
             claimed.add(_compact(text))
     for item in rows:
         for label, text in item["cells"].items():
             if not text or _compact(text) in claimed or _is_placeholder_result(text):
+                continue
+            if label in ("賽前想法", "賽後想法") and _is_pick_echo(text, item["picks"]):
                 continue
             target = _best_archive_row(text, rows)
             if target is None:
@@ -1523,6 +1631,8 @@ def sync_archive_notes(period, archive):
             if not text or _compact(text) in claimed or label in plan[item["row"]]:
                 continue
             if _is_placeholder_result(text) or _score_items(text):
+                continue
+            if label in ("賽前想法", "賽後想法") and _is_pick_echo(text, item["picks"]):
                 continue
             mentioned = _mentioned_teams(text, [name for row in rows for name in row["teams"] if name])
             if mentioned and not all(same_team(name, home) or same_team(name, away) for name in mentioned):

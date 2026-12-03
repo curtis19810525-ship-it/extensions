@@ -708,6 +708,65 @@ class SheetTests(unittest.TestCase):
         self.assertIn("尼克53%", hawks["想法"])
         self.assertEqual(hawks["賽後"], "老鷹贏了")
 
+    def test_selected_pick_is_not_copied_into_the_thoughts(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        period["A4"] = "時間"
+        period["A5"] = "賽前預測"
+        period["B5"] = "AI推薦"
+        period["E5"] = "我的推薦"
+        period["E6"] = "金塊讓8分+50"
+        period["A7"] = "賽前想法"
+        thought = "金塊45%讓分6升至8+50，查了一下76人本次傷兵多，所以看好金塊"
+        period["B7"] = thought
+        period["A8"] = "比賽結果"
+        period["A9"] = "賽後想法"
+        period["B9"] = "金塊讓8分+50"
+        period["A11"] = "12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)"
+        period["A12"] = "時間"
+        period["A13"] = "賽前預測"
+        period["B13"] = "AI推薦"
+        period["E13"] = "我的推薦"
+        period["E14"] = "黃蜂受讓12分贏50"
+        period["A15"] = "賽前想法"
+        celtics = "塞爾蒂克讓太多，所以我反而看好黃蜂"
+        period["B15"] = celtics
+        period["A16"] = "比賽結果"
+        period["A17"] = "賽後想法"
+        period["B17"] = "黃蜂受讓12分贏50"
+        period["A19"] = "12-01 09:00 波士頓塞爾蒂克 @ 達拉斯獨行俠(主)"
+        period["A20"] = "賽前想法"
+        period["B20"] = "覺得獨行俠有機會"
+        period["A21"] = "比賽結果"
+        period["A22"] = "賽後想法"
+        period["B22"] = "獨行俠受讓2分贏75"
+
+        pick.present_newest_first(wb)
+
+        def body(title, marker):
+            start = next(
+                row for row in range(1, period.max_row + 1)
+                if title in str(period.cell(row, 1).value or "")
+            )
+            for row in range(start + 1, period.max_row + 1):
+                label = str(period.cell(row, 1).value or "").strip()
+                if "@" in label:
+                    break
+                if label == marker:
+                    return period.cell(row, 2).value
+            return None
+
+        self.assertEqual(body("丹佛金塊", "賽前想法"), thought)
+        self.assertFalse(body("丹佛金塊", "賽後想法"))
+        self.assertEqual(period["E6"].value, "金塊讓8分+50")
+        self.assertEqual(body("夏洛特黃蜂", "賽前想法"), celtics)
+        self.assertFalse(body("夏洛特黃蜂", "賽後想法"))
+        self.assertEqual(period["E14"].value, "黃蜂受讓12分贏50")
+        self.assertEqual(body("達拉斯獨行俠", "賽前想法"), "覺得獨行俠有機會")
+        self.assertEqual(body("達拉斯獨行俠", "賽後想法"), "獨行俠受讓2分贏75")
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):
