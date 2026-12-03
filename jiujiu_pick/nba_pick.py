@@ -45,6 +45,9 @@ PUSH_FILL = PatternFill(fill_type="solid", fgColor="D9D9D9")
 PUSH_FONT = Font(bold=True, size=16, color="595959")
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
+TITLE_FONT = Font(size=15, color="000000")
+TITLE_ALIGN = Alignment(horizontal="center", vertical="top", wrap_text=True)
+TITLE_WIDTH = 16
 THICK_BOTTOM = Side(style="thick", color="000000")
 NOTE_HEADERS = ("賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 ARCHIVE_HEADERS = ("場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
@@ -258,12 +261,40 @@ def same_team(left, right) -> bool:
 
 def teams_from_title(title):
     text = str(title or "").strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) >= 2 and lines[-2].endswith("@") and "@" not in lines[0]:
+        return strip_role(lines[-1]), lines[-2][:-1].strip()
     if "@" not in text:
         return "", ""
     left, right = text.split("@", 1)
     away = re.sub(r"^.*?\d{1,2}:\d{2}\s*", "", left).strip()
     away = re.sub(r"^\d{1,2}-\d{1,2}\s*", "", away).strip()
     return strip_role(right), strip_role(away)
+
+
+def display_club(name) -> str:
+    """欄寬放得下的隊名。丹佛金塊維持原名，費城76人顯示成 76人。"""
+    text = strip_role(name)
+    if "76人" in text:
+        return "76人"
+    for nick in ("塞爾蒂克", "獨行俠", "拓荒者"):
+        if text.endswith(nick):
+            return nick
+    if len(text) <= 4:
+        return text
+    return text[-2:] if len(text) >= 2 else text
+
+
+def format_archive_title(title) -> str:
+    """12-3 08:00、丹佛金塊@、76人（主）由上到下三行。"""
+    text = str(title or "").strip()
+    key = _title_key(text)
+    home, away = teams_from_title(text)
+    if not key or not home or not away:
+        return text
+    _year, month, day, hour, minute = key
+    stamp = f"{int(month)}-{int(day)} {int(hour):02d}:{int(minute):02d}"
+    return f"{stamp}\n{display_club(away)}@\n{display_club(home)}（主）"
 
 
 def grade_pick(pick, home: str, away: str, home_margin: float):
@@ -755,15 +786,28 @@ def fit_note_archive(ws):
         note_cols = [2, 3]
         last_col = max(last_col, 3)
     widths = {col: _column_width(ws, col) for col in note_cols}
+    title_letter = get_column_letter(title_col)
+    ws.column_dimensions[title_letter].width = TITLE_WIDTH
+    header = ws.cell(header_row, title_col)
+    header.font = Font(bold=True, size=14, color="1F4E79")
+    header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     dated = []
     for row in range(header_row + 1, (ws.max_row or header_row) + 1):
-        title = str(ws.cell(row, title_col).value or "").strip()
+        title_cell = ws.cell(row, title_col)
+        title = str(title_cell.value or "").strip()
+        if title:
+            shown = format_archive_title(title)
+            if shown != title:
+                title_cell.value = shown
+                title = shown
+            title_cell.font = TITLE_FONT
+            title_cell.alignment = TITLE_ALIGN
         if not title:
             continue
         day = _row_date(title)
         if day is not None:
             dated.append((row, day))
-        height = 18.0
+        height = _needed_height(title_cell, TITLE_WIDTH)
         for col in note_cols:
             cell = ws.cell(row, col)
             cell.alignment = NOTE_ALIGN
@@ -1854,6 +1898,17 @@ def _period_games(ws):
     return games
 
 
+def _titles_match(left, right) -> bool:
+    if str(left or "").strip() == str(right or "").strip():
+        return True
+    return _same_game(
+        _title_key(left),
+        teams_from_title(left),
+        _title_key(right),
+        teams_from_title(right),
+    )
+
+
 def _same_game(left_key, left_teams, right_key, right_teams):
     left_home, left_away = left_teams
     right_home, right_away = right_teams
@@ -2203,15 +2258,16 @@ def archive_picks(wb, game_notes):
         target = rows.get(title_text)
         if target is None:
             for key, row in rows.items():
-                if key and (key in title_text or title_text in key):
+                if key and _titles_match(key, title_text):
                     target = row
                     break
         if target is None:
             if not stored[AI_KEY] and not stored[MINE_KEY]:
                 continue
             target = (ws.max_row or header_row) + 1
-            ws.cell(target, title_col, title_text)
-            rows[title_text] = target
+            shown = format_archive_title(title_text)
+            ws.cell(target, title_col, shown)
+            rows[shown] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
     present_newest_first(wb)

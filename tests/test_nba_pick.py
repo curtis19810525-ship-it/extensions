@@ -181,7 +181,7 @@ class SheetTests(unittest.TestCase):
             headers,
             ["場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"],
         )
-        self.assertEqual(archive["A2"].value, title)
+        self.assertEqual(archive["A2"].value, "11-23 04:30\n活塞@\n老鷹（主）")
         self.assertEqual(archive["C2"].value, "活塞讓2分")
         mine = next(
             col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "我的推薦"
@@ -319,9 +319,11 @@ class SheetTests(unittest.TestCase):
         self.assertTrue(ws["C4"].alignment.wrap_text)
         self.assertGreater(ws.row_dimensions[2].height, ws.row_dimensions[3].height)
         self.assertGreater(ws.row_dimensions[2].height, 15)
-        self.assertEqual(ws["A2"].value, "11-21 08:00 黃蜂 @ 老鷹(主)")
-        self.assertEqual(ws["A3"].value, "11-21 08:30 溜馬 @ 騎士(主)")
-        self.assertEqual(ws["A4"].value, "11-20 09:00 勇士 @ 灰熊(主)")
+        self.assertEqual(ws["A2"].value, "11-21 08:00\n黃蜂@\n老鷹（主）")
+        self.assertEqual(ws["A3"].value, "11-21 08:30\n溜馬@\n騎士（主）")
+        self.assertEqual(ws["A4"].value, "11-20 09:00\n勇士@\n灰熊（主）")
+        self.assertEqual(ws.column_dimensions["A"].width, 16)
+        self.assertEqual(ws["A2"].font.size, 15)
         self.assertNotEqual(ws["A2"].border.bottom.style, "thick")
         self.assertEqual(ws["A3"].border.bottom.style, "thick")
         self.assertEqual(ws["B3"].border.bottom.style, "thick")
@@ -425,6 +427,17 @@ class SheetTests(unittest.TestCase):
         })
         self.assertEqual(ws["E2"].value, "預測失敗")
         self.assertEqual(ws["E3"].value, "預測正確")
+        self.assertEqual(ws["A2"].value, "12-3 08:00\n丹佛金塊@\n76人（主）")
+        self.assertEqual(
+            pick._title_key(ws["A2"].value),
+            pick._title_key("12-03 08:00 丹佛金塊 @ 費城76人(主)"),
+        )
+        pick.archive_picks(wb, {
+            "12-03 08:00 丹佛金塊 @ 費城76人(主)": {"我的推薦": "金塊讓8分+50"},
+            "12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)": {"我的推薦": "黃蜂受讓12分贏50"},
+        })
+        titles = [ws.cell(row, 1).value for row in range(2, ws.max_row + 1)]
+        self.assertEqual(titles.count("12-3 08:00\n丹佛金塊@\n76人（主）"), 1)
 
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()
