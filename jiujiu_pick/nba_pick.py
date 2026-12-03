@@ -48,6 +48,9 @@ NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
 TITLE_FONT = Font(size=15, color="000000")
 TITLE_ALIGN = Alignment(horizontal="center", vertical="top", wrap_text=True)
 TITLE_WIDTH = 16
+THOUGHT_WIDTH = 36
+PICK_FONT = Font(size=18, color="000000")
+PICK_WIDTH = 12
 THICK_BOTTOM = Side(style="thick", color="000000")
 NOTE_HEADERS = ("賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 ARCHIVE_HEADERS = ("場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
@@ -785,7 +788,18 @@ def fit_note_archive(ws):
     if not note_cols:
         note_cols = [2, 3]
         last_col = max(last_col, 3)
-    widths = {col: _column_width(ws, col) for col in note_cols}
+    widths = {}
+    for col in note_cols:
+        header_name = str(ws.cell(header_row, col).value or "").strip()
+        letter = get_column_letter(col)
+        if header_name == "賽前想法":
+            ws.column_dimensions[letter].width = THOUGHT_WIDTH
+            widths[col] = THOUGHT_WIDTH
+        elif header_name == "賽前預測":
+            ws.column_dimensions[letter].width = PICK_WIDTH
+            widths[col] = PICK_WIDTH
+        else:
+            widths[col] = _column_width(ws, col)
     title_letter = get_column_letter(title_col)
     ws.column_dimensions[title_letter].width = TITLE_WIDTH
     header = ws.cell(header_row, title_col)
@@ -810,8 +824,15 @@ def fit_note_archive(ws):
         height = _needed_height(title_cell, TITLE_WIDTH)
         for col in note_cols:
             cell = ws.cell(row, col)
-            cell.alignment = NOTE_ALIGN
-            height = max(height, _needed_height(cell, widths[col]))
+            header_name = str(ws.cell(header_row, col).value or "").strip()
+            if header_name == "賽前預測":
+                cell.font = PICK_FONT
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                fitted = widths[col] * 11.0 / PICK_FONT.size
+            else:
+                cell.alignment = NOTE_ALIGN
+                fitted = widths[col]
+            height = max(height, _needed_height(cell, fitted))
         ws.row_dimensions[row].height = height
     boundaries = set()
     for index, (row, day) in enumerate(dated):

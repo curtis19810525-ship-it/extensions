@@ -324,13 +324,13 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["A4"].value, "11-20 09:00\n勇士@\n灰熊（主）")
         self.assertEqual(ws.column_dimensions["A"].width, 16)
         self.assertEqual(ws["A2"].font.size, 15)
+        self.assertEqual(ws.column_dimensions["B"].width, 36)
         self.assertNotEqual(ws["A2"].border.bottom.style, "thick")
         self.assertEqual(ws["A3"].border.bottom.style, "thick")
         self.assertEqual(ws["B3"].border.bottom.style, "thick")
         self.assertEqual(ws["C3"].border.bottom.style, "thick")
         self.assertEqual(ws["A4"].border.bottom.style, "thick")
         self.assertEqual(ws["C4"].border.bottom.style, "thick")
-        self.assertEqual(ws.column_dimensions["B"].width, 20)
 
     def test_archive_shows_pick_and_verdict_between_the_notes(self):
         wb = Workbook()
@@ -428,6 +428,10 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["E2"].value, "預測失敗")
         self.assertEqual(ws["E3"].value, "預測正確")
         self.assertEqual(ws["A2"].value, "12-3 08:00\n丹佛金塊@\n76人（主）")
+        self.assertEqual(ws.column_dimensions["B"].width, 36)
+        self.assertEqual(ws.column_dimensions["C"].width, 12)
+        self.assertEqual(ws["C2"].font.size, 18)
+        self.assertTrue(ws["C2"].alignment.wrap_text)
         self.assertEqual(
             pick._title_key(ws["A2"].value),
             pick._title_key("12-03 08:00 丹佛金塊 @ 費城76人(主)"),
