@@ -2077,6 +2077,58 @@ def sync_archive_notes(period, archive):
                 _assign(archive.cell(item["row"], col), None)
 
 
+def dedupe_note_archive(ws):
+    """三行場次和原本的一整行標題是同一場。留下內容較多的那一列，其餘刪除。"""
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return 0
+    last_col = ws.max_column or 1
+    groups = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title or _title_key(title) is None:
+            continue
+        placed = False
+        for group in groups:
+            kept = str(ws.cell(group[0], title_col).value or "")
+            if _titles_match(kept, title):
+                group.append(row)
+                placed = True
+                break
+        if not placed:
+            groups.append([row])
+
+    def richness(row):
+        total = 0
+        for col in range(1, last_col + 1):
+            if col == title_col:
+                continue
+            value = ws.cell(row, col).value
+            if value not in (None, ""):
+                total += len(str(value).strip())
+        return total
+
+    remove = []
+    for group in groups:
+        if len(group) < 2:
+            continue
+        keeper = max(group, key=lambda row: (richness(row), -row))
+        for row in group:
+            if row == keeper:
+                continue
+            for col in range(1, last_col + 1):
+                if col == title_col:
+                    continue
+                dest = ws.cell(keeper, col)
+                source = ws.cell(row, col).value
+                if dest.value in (None, "") and source not in (None, ""):
+                    dest.value = source
+            remove.append(row)
+    for row in sorted(remove, reverse=True):
+        ws.delete_rows(row)
+    return len(remove)
+
+
 def order_note_archive(ws):
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
@@ -2239,6 +2291,8 @@ def fill_archive_verdicts(ws, game_notes=None):
 
 def present_newest_first(wb):
     names = getattr(wb, "sheetnames", [])
+    if "賽事筆記" in names:
+        dedupe_note_archive(wb["賽事筆記"])
     if "時段觀察" in names:
         fill_sheet_finals(wb["時段觀察"])
         order_period_sheet(wb["時段觀察"])
@@ -2254,6 +2308,7 @@ def archive_picks(wb, game_notes):
         return
     ws = wb["賽事筆記"]
     arrange_note_columns(ws)
+    dedupe_note_archive(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row:
         return

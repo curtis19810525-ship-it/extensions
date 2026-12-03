@@ -443,6 +443,59 @@ class SheetTests(unittest.TestCase):
         titles = [ws.cell(row, 1).value for row in range(2, ws.max_row + 1)]
         self.assertEqual(titles.count("12-3 08:00\n丹佛金塊@\n76人（主）"), 1)
 
+    def test_reformatted_title_does_not_leave_a_second_row(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "賽前預測"
+        ws["A2"] = "12-3 08:00\n丹佛金塊@\n76人（主）"
+        ws["B2"] = "看好金塊，開賽前投注了"
+        ws["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["C3"] = "金塊讓8分+50"
+        ws["A4"] = "12-4 08:30\n巫師@\n熱火（主）"
+        ws["A5"] = "12-04 08:30 華盛頓巫師 @ 邁阿密熱火(主)"
+        ws["A6"] = "12-3 08:00\n灰熊@\n活塞（主）"
+
+        pick.present_newest_first(wb)
+
+        titles = [
+            ws.cell(row, 1).value
+            for row in range(2, (ws.max_row or 1) + 1)
+            if ws.cell(row, 1).value
+        ]
+        self.assertEqual(len(titles), 3)
+        nuggets = next(row for row in range(2, ws.max_row + 1) if "金塊" in str(ws.cell(row, 1).value))
+        self.assertIn("看好金塊", str(ws.cell(nuggets, 2).value))
+        self.assertEqual(ws.cell(nuggets, 3).value, "金塊讓8分+50")
+        self.assertEqual(sum("灰熊" in str(title) for title in titles), 1)
+
+    def test_scraper_long_title_is_folded_into_the_existing_row(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        long_title = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "賽前預測"
+        ws["A2"] = "12-3 08:00\n丹佛金塊@\n76人（主）"
+        ws["B2"] = "看好金塊，開賽前投注了"
+        ws["A3"] = long_title
+        pick.archive_picks(wb, {long_title: {"我的推薦": "金塊讓8分+50"}})
+        titles = [
+            ws.cell(row, 1).value
+            for row in range(2, (ws.max_row or 1) + 1)
+            if ws.cell(row, 1).value
+        ]
+        self.assertEqual(titles.count("12-3 08:00\n丹佛金塊@\n76人（主）"), 1)
+        row = next(row for row in range(2, ws.max_row + 1) if ws.cell(row, 1).value)
+        self.assertIn("看好金塊", str(ws.cell(row, 2).value))
+        pick_col = next(
+            col for col in range(1, ws.max_column + 1) if ws.cell(1, col).value == "賽前預測"
+        )
+        self.assertEqual(ws.cell(row, pick_col).value, "金塊讓8分+50")
+
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()
         period = wb.active
