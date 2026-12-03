@@ -395,6 +395,37 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(archive["C2"].value, "黃蜂讓4分")
         self.assertEqual(archive["E2"].value, "預測正確")
 
+    def test_archive_does_not_read_76_as_the_home_score(self):
+        text = "（客）金塊103/（主）76人119，（主）76人贏16分，讓分沒過"
+        margin = pick.resolve_home_margin(text, "費城76人", "丹佛金塊")
+        self.assertEqual(margin, 16)
+        graded = pick.grade_pick("金塊讓8分+50", "費城76人", "丹佛金塊", margin)
+        self.assertEqual(graded["c"], "金塊輸16分")
+        self.assertEqual(graded["d"], "預測失敗")
+        hornets = "（客）黃蜂99/（主）塞爾蒂克105，（主）塞爾蒂克贏6分，讓分沒過"
+        hornets_margin = pick.resolve_home_margin(hornets, "波士頓塞爾蒂克", "夏洛特黃蜂")
+        self.assertEqual(hornets_margin, 6)
+        covered = pick.grade_pick("黃蜂受讓12分贏50", "波士頓塞爾蒂克", "夏洛特黃蜂", hornets_margin)
+        self.assertEqual(covered["d"], "預測正確")
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "比賽結果"
+        ws["D1"] = "賽後想法"
+        ws["A2"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["C2"] = text
+        ws["A3"] = "12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)"
+        ws["C3"] = hornets
+        pick.archive_picks(wb, {
+            ws["A2"].value: {"我的推薦": "金塊讓8分+50"},
+            ws["A3"].value: {"我的推薦": "黃蜂受讓12分贏50"},
+        })
+        self.assertEqual(ws["E2"].value, "預測失敗")
+        self.assertEqual(ws["E3"].value, "預測正確")
+
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()
         period = wb.active

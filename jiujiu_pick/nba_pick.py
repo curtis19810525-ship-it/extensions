@@ -177,13 +177,23 @@ def margin_text(team: str, margin: float) -> str:
     return f"{team}輸{number}分"
 
 
+def _score_aliases(name: str):
+    text = strip_role(name)
+    aliases = []
+    for alias in (text, text[-3:] if len(text) >= 3 else "", text[-2:] if len(text) >= 2 else ""):
+        if alias and alias not in aliases:
+            aliases.append(alias)
+    return aliases
+
+
 def score_after(name: str, text: str):
     if not name:
         return None
-    matched = re.search(re.escape(name) + r"\s*(\d{2,3})(?!\d)", text)
-    if not matched:
-        return None
-    return int(matched.group(1))
+    for alias in _score_aliases(name):
+        matched = re.search(re.escape(alias) + r"\s*(\d{2,3})(?!\d)", text)
+        if matched:
+            return int(matched.group(1))
+    return None
 
 
 def resolve_home_margin(result, home: str, away: str):
@@ -209,7 +219,8 @@ def resolve_home_margin(result, home: str, away: str):
     if matched:
         return -float(matched.group(1))
     matched = re.search(
-        r"[（(]客[)）][^\d（(]{0,12}(\d{2,3})\s*[/／]\s*[（(]主[)）][^\d（(]{0,12}(\d{2,3})",
+        rf"[（(]客[)）]\s*(?:{_TEAM_TOKEN})?\s*(\d{{2,3}})"
+        rf"\s*[/／]\s*[（(]主[)）]\s*(?:{_TEAM_TOKEN})?\s*(\d{{2,3}})",
         text,
     )
     if matched:
@@ -2159,6 +2170,7 @@ def present_newest_first(wb):
         sync_archive_notes(wb["時段觀察"], wb["賽事筆記"])
     if "賽事筆記" in names:
         order_note_archive(wb["賽事筆記"])
+        fill_archive_verdicts(wb["賽事筆記"])
 
 
 def archive_picks(wb, game_notes):
