@@ -48,7 +48,7 @@ NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
 TITLE_FONT = Font(size=15, color="000000")
 TITLE_ALIGN = Alignment(horizontal="center", vertical="top", wrap_text=True)
 TITLE_WIDTH = 16
-THOUGHT_WIDTH = 36
+THOUGHT_WIDTH = 48
 PICK_FONT = Font(size=18, color="000000")
 PICK_WIDTH = 12
 THICK_BOTTOM = Side(style="thick", color="000000")
