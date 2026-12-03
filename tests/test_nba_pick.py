@@ -869,6 +869,69 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(again, [])
         self.assertEqual(pick.fill_sheet_finals(ws), [])
 
+    def test_score_stays_on_the_result_row_and_pregame_note_stays(self):
+        celtics = "塞爾蒂克61%讓分12-25小升至12-50，看合理，但我覺得塞爾蒂克讓太多，所以我反而看好黃蜂"
+        nuggets = "金塊45%讓分6升至8+50，查了一下76人本次傷兵多，所以看好金塊"
+        score = "（客）金塊103/（主）76人119，（主）76人贏16分，讓分沒過"
+        self.assertEqual(pick._score_items(score), [score])
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A3"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["A4"] = "賽前預測"
+        ws["E4"] = "我的推薦"
+        ws["E5"] = "金塊讓8分+50"
+        ws["A6"] = "賽前想法"
+        ws["B6"] = nuggets
+        ws["A7"] = "比賽結果"
+        ws["A8"] = "賽後想法"
+        ws["B8"] = score
+        ws["A10"] = "12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)"
+        ws["A11"] = "賽前預測"
+        ws["E11"] = "我的推薦"
+        ws["E12"] = "黃蜂受讓12分贏50"
+        ws["A13"] = "賽前想法"
+        ws["B13"] = celtics
+        ws["A14"] = "比賽結果"
+        ws["B14"] = "（客）黃蜂99/（主）塞爾蒂克105，（主）塞爾蒂克贏6分，讓分沒過"
+        ws["A15"] = "賽後想法"
+        ws["B15"] = "黃蜂受讓12分贏50"
+        backup = Workbook()
+        old = backup.active
+        old["A3"] = "12-03 08:30 夏洛特黃蜂 @ 波士頓塞爾蒂克(主)"
+        old["A4"] = "賽前想法"
+        old["B4"] = celtics
+        old["A5"] = "賽後想法"
+        old["B5"] = "黃蜂受讓12分贏50"
+        ws["B13"] = None
+        restored = pick.restore_missing_notes(ws, old)
+        self.assertIn(celtics, restored)
+        pick.order_period_sheet(ws)
+
+        def body(title, marker):
+            start = next(
+                row for row in range(1, ws.max_row + 1)
+                if title in str(ws.cell(row, 1).value or "")
+            )
+            for row in range(start + 1, ws.max_row + 1):
+                label = str(ws.cell(row, 1).value or "").strip()
+                if "@" in label:
+                    break
+                if label == marker:
+                    return ws.cell(row, 2).value
+            return None
+
+        self.assertEqual(body("丹佛金塊", "賽前想法"), nuggets)
+        self.assertEqual(body("丹佛金塊", "比賽結果"), score)
+        self.assertFalse(body("丹佛金塊", "賽後想法"))
+        self.assertEqual(body("夏洛特黃蜂", "賽前想法"), celtics)
+        self.assertIn("塞爾蒂克105", body("夏洛特黃蜂", "比賽結果"))
+        self.assertFalse(body("夏洛特黃蜂", "賽後想法"))
+        self.assertEqual(
+            pick._mentioned_teams(celtics, ["波士頓塞爾蒂克", "賽爾蒂克", "夏洛特黃蜂"]),
+            ["波士頓塞爾蒂克", "夏洛特黃蜂"],
+        )
+
 
 FAKE_NOTES = '''# -*- coding: utf-8 -*-
 def merged_game_notes(wb):

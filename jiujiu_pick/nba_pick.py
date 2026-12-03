@@ -225,10 +225,18 @@ def resolve_home_margin(result, home: str, away: str):
     return None
 
 
+def _canon_club(name) -> str:
+    """塞爾蒂克、賽爾蒂克、塞爾提克視為同一隊。"""
+    text = strip_role(name)
+    for old in ("賽爾提克", "賽爾蒂克", "塞爾提克"):
+        text = text.replace(old, "塞爾蒂克")
+    return text
+
+
 def same_team(left, right) -> bool:
     """黃蜂與夏洛特黃蜂、巫師與華盛頓巫師視為同一隊。"""
-    a = strip_role(left)
-    b = strip_role(right)
+    a = _canon_club(left)
+    b = _canon_club(right)
     if not a or not b:
         return False
     if a == b:
@@ -948,7 +956,8 @@ def _normalize_block(ws, rows, title_key):
     return rows[:header_at + 1] + quotes + tail
 
 
-_RESULT_CLUB = re.compile(r"[（(](客|主)[)）]\s*([^\d/，,；;（(\s]{1,8})")
+_TEAM_TOKEN = r"(?:76人|[\u4e00-\u9fff]{1,8})"
+_RESULT_CLUB = re.compile(rf"[（(](客|主)[)）]\s*({_TEAM_TOKEN})")
 
 
 def _note_groups(ws, rows):
@@ -1152,7 +1161,10 @@ def _drop_unmatched_note(ws, rows):
 
 
 def _normalize_note_text(text):
-    return str(text or "").replace("塞爾提克", "塞爾蒂克").strip()
+    value = str(text or "")
+    for old in ("塞爾提克", "賽爾提克", "賽爾蒂克"):
+        value = value.replace(old, "塞爾蒂克")
+    return value.strip()
 
 
 def _note_body(ws, row):
@@ -1188,19 +1200,47 @@ def _score_items(text):
     return items
 
 
+def _team_aliases(full):
+    aliases = [full]
+    if len(full) >= 3:
+        aliases.append(full[-3:])
+    if len(full) >= 2:
+        aliases.append(full[-2:])
+    return [alias for alias in aliases if len(alias) >= 2]
+
+
 def _mentioned_teams(text, roster):
     raw = _normalize_note_text(text)
-    found = []
+    pairs = []
     for full in sorted(set(roster), key=len, reverse=True):
-        aliases = [full]
-        if len(full) >= 3:
-            aliases.append(full[-3:])
-        if len(full) >= 2:
-            aliases.append(full[-2:])
-        if any(len(alias) >= 2 and alias in raw for alias in aliases):
-            if not any(same_team(full, got) for got in found):
-                found.append(full)
+        for alias in _team_aliases(full):
+            pairs.append((alias, full))
+    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+    occupied = [False] * (len(raw) + 1)
+    found = []
+    for alias, full in pairs:
+        start = 0
+        while True:
+            at = raw.find(alias, start)
+            if at < 0:
+                break
+            end = at + len(alias)
+            if not any(occupied[at:end]):
+                for index in range(at, end):
+                    occupied[index] = True
+                if not any(same_team(full, got) for got in found):
+                    found.append(full)
+                break
+            start = at + 1
     return found
+
+
+def _note_fits(text, block, roster):
+    mentioned = _mentioned_teams(text, roster)
+    if not mentioned:
+        return False
+    home, away = block["teams"]
+    return all(same_team(name, home) or same_team(name, away) for name in mentioned)
 
 
 def _best_note_block(text, blocks):
@@ -1550,6 +1590,49 @@ def fill_empty_results(ws, specs):
     return written
 
 
+def restore_missing_notes(ws, backup):
+    """備份裡還在、現在被清掉的賽前想法和賽後想法，補回原場。比分和推薦選項不補。"""
+    old_games = _period_note_index(backup)
+    restored = []
+    for game in _period_note_index(ws):
+        matches = [
+            item for item in old_games
+            if _same_game(item["key"], item["teams"], game["key"], game["teams"])
+        ]
+        if not matches:
+            continue
+        previous = matches[0]
+        picks = set(game["picks"]) | set(previous["picks"])
+        for label in ("賽前想法", "賽後想法"):
+            current = game["notes"].get(label)
+            old = previous["notes"].get(label)
+            if not current or not old or current["text"] or not old["text"]:
+                continue
+            if _score_items(old["text"]) or _is_pick_echo(old["text"], picks):
+                continue
+            _set_note_body(ws, current["row"], old["text"])
+            restored.append(old["text"])
+    return restored
+
+
+def _period_note_index(ws):
+    indexed = []
+    for rows in _iter_game_blocks(ws):
+        title = str(ws.cell(rows[0], 1).value or "")
+        notes = {}
+        for row in rows:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker in ("賽前想法", "比賽結果", "賽後想法"):
+                notes[marker] = {"row": row, "text": _note_body(ws, row)}
+        indexed.append({
+            "key": _title_key(title),
+            "teams": teams_from_title(title),
+            "notes": notes,
+            "picks": _recommendation_keys(ws, rows),
+        })
+    return indexed
+
+
 def rehome_period_notes(ws):
     """賽前想法和比分只留在隊名相符的那一場，對不上的清掉。"""
     last = ws.max_row or 1
@@ -1579,8 +1662,23 @@ def rehome_period_notes(ws):
             if body:
                 texts.append(body)
         parsed.append({"rows": rows, "teams": (home, away), "notes": notes, "texts": texts})
+    roster = [name for block in parsed for name in block["teams"] if name]
     plan = {id(block): {} for block in parsed}
     used_scores = set()
+    used_notes = set()
+    for block in parsed:
+        picks = _recommendation_keys(ws, block["rows"])
+        for label in ("賽前想法", "賽後想法"):
+            row = block["notes"].get(label)
+            if row is None:
+                continue
+            body = _note_body(ws, row)
+            if not body or _score_items(body) or _is_placeholder_result(body):
+                continue
+            if _is_pick_echo(body, picks) or not _note_fits(body, block, roster):
+                continue
+            plan[id(block)][label] = body
+            used_notes.add(_compact(body))
     for block in parsed:
         for text in block["texts"]:
             for score in _score_items(text):
@@ -1595,7 +1693,7 @@ def rehome_period_notes(ws):
                     continue
                 slot["比賽結果"] = score
                 used_scores.add(key)
-    used_notes = set(used_scores)
+    used_notes.update(used_scores)
     for block in parsed:
         for text in block["texts"]:
             if _score_items(text) or _is_placeholder_result(text):
