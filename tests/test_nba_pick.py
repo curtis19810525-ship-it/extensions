@@ -315,7 +315,8 @@ class SheetTests(unittest.TestCase):
         pick.archive_picks(wb, {})
 
         self.assertTrue(ws["B2"].alignment.wrap_text)
-        self.assertEqual(ws["B2"].alignment.vertical, "top")
+        self.assertEqual(ws["B2"].alignment.vertical, "center")
+        self.assertEqual(ws["C2"].alignment.vertical, "top")
         self.assertTrue(ws["C4"].alignment.wrap_text)
         self.assertGreater(ws.row_dimensions[2].height, ws.row_dimensions[3].height)
         self.assertGreater(ws.row_dimensions[2].height, 15)
@@ -539,6 +540,31 @@ class SheetTests(unittest.TestCase):
             )).value,
             "看好金塊",
         )
+
+    def test_same_day_diary_merges_into_one_cell(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "每日心得"
+        ws["C1"] = "賽前想法"
+        ws["A2"] = "12-04 11:00 猶他爵士 @ 波特蘭拓荒者(主)"
+        ws["B2"] = "晚上補一句"
+        ws["A3"] = "12-04 08:30 華盛頓巫師 @ 邁阿密熱火(主)"
+        ws["B3"] = "早上這則"
+        ws["A4"] = "12-04 09:00 克里夫蘭騎士 @ 芝加哥公牛(主)"
+        ws["A5"] = "12-03 08:00 丹佛金塊 @ 費城76人(主)"
+        ws["B5"] = "昨天的心得"
+        pick.present_newest_first(wb)
+        pick.fit_note_archive(ws)
+        merges = {str(item) for item in ws.merged_cells.ranges}
+        self.assertIn("B2:B4", merges)
+        self.assertEqual(ws["B2"].value, "早上這則\n晚上補一句")
+        self.assertEqual(ws["B5"].value, "昨天的心得")
+        self.assertNotIn("B5:B6", merges)
+        pick.fit_note_archive(ws)
+        self.assertEqual(ws["B2"].value, "早上這則\n晚上補一句")
+        self.assertEqual({str(item) for item in ws.merged_cells.ranges}, {"B2:B4"})
 
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()

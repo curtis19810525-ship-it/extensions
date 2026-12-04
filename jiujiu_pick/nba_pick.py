@@ -54,6 +54,8 @@ PICK_WIDTH = 12
 VERDICT_WIDTH = 14
 DIARY_FONT = Font(size=16, color="000000")
 DIARY_HEADER = "每日心得"
+DIARY_FILL = PatternFill(fill_type="solid", fgColor="D6EAF8")
+DIARY_ALIGN = Alignment(horizontal="left", vertical="center", wrap_text=True)
 THICK_BOTTOM = Side(style="thick", color="000000")
 NOTE_HEADERS = ("每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 ARCHIVE_HEADERS = ("場次", "每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
@@ -775,8 +777,73 @@ def _needed_height(cell, width: float) -> float:
     return min(409, lines * (float(size) + 4) + 4)
 
 
+def _diary_column(ws):
+    header_row, _title_col = _archive_layout(ws)
+    if not header_row:
+        return None, None
+    return header_row, _named_column(ws, header_row, DIARY_HEADER, create=False)
+
+
+def release_diary_merges(ws):
+    """拆開每日心得的合併。文字留在該天第一場，避免刪列或排序時丟字。"""
+    _header_row, diary = _diary_column(ws)
+    if not diary:
+        return
+    for merged in list(ws.merged_cells.ranges):
+        if merged.min_col == diary and merged.max_col == diary:
+            ws.unmerge_cells(str(merged))
+
+
+def merge_daily_diary(ws, dated, diary_col):
+    """同一天的每日心得合成一格。"""
+    if not diary_col or not dated:
+        return
+    groups = []
+    current = []
+    current_day = None
+    for row, day in dated:
+        if current and day != current_day:
+            groups.append(current)
+            current = []
+        current.append(row)
+        current_day = day
+    if current:
+        groups.append(current)
+    fitted = THOUGHT_WIDTH * 11.0 / DIARY_FONT.size
+    for rows in groups:
+        parts = []
+        for row in rows:
+            text = str(ws.cell(row, diary_col).value or "").strip()
+            if text and text not in parts:
+                parts.append(text)
+        top = ws.cell(rows[0], diary_col, "\n".join(parts) if parts else None)
+        top.font = DIARY_FONT
+        top.alignment = DIARY_ALIGN
+        top.fill = DIARY_FILL
+        for row in rows[1:]:
+            cell = ws.cell(row, diary_col, None)
+            cell.fill = DIARY_FILL
+            cell.font = DIARY_FONT
+            cell.alignment = DIARY_ALIGN
+        if len(rows) >= 2:
+            ws.merge_cells(
+                start_row=rows[0],
+                start_column=diary_col,
+                end_row=rows[-1],
+                end_column=diary_col,
+            )
+        if not parts:
+            continue
+        needed = _needed_height(top, fitted)
+        total = sum(ws.row_dimensions[row].height or 18 for row in rows)
+        if needed > total:
+            last = rows[-1]
+            ws.row_dimensions[last].height = (ws.row_dimensions[last].height or 18) + (needed - total)
+
+
 def fit_note_archive(ws):
     """賽前想法、比賽結果依文字換行並調整列高，每天最後一列畫粗底線。"""
+    release_diary_merges(ws)
     arrange_note_columns(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
@@ -842,8 +909,9 @@ def fit_note_archive(ws):
                 fitted = widths[col]
             elif header_name == DIARY_HEADER:
                 cell.font = DIARY_FONT
-                cell.alignment = NOTE_ALIGN
-                fitted = widths[col] * 11.0 / DIARY_FONT.size
+                cell.alignment = DIARY_ALIGN
+                cell.fill = DIARY_FILL
+                continue
             else:
                 cell.alignment = NOTE_ALIGN
                 fitted = widths[col]
@@ -865,6 +933,8 @@ def fit_note_archive(ws):
             if side is None and current != "thick":
                 continue
             _with_bottom(cell, side if side is not None else Side())
+    _header_row, diary_col = _diary_column(ws)
+    merge_daily_diary(ws, dated, diary_col)
 
 
 def archive_into(notes, wb, seen):
@@ -2094,6 +2164,7 @@ def sync_archive_notes(period, archive):
 
 def dedupe_note_archive(ws):
     """三行場次和原本的一整行標題是同一場。留下內容較多的那一列，其餘刪除。"""
+    release_diary_merges(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
         return 0
