@@ -52,9 +52,11 @@ THOUGHT_WIDTH = 48
 PICK_FONT = Font(size=18, color="000000")
 PICK_WIDTH = 12
 VERDICT_WIDTH = 14
+DIARY_FONT = Font(size=16, color="000000")
+DIARY_HEADER = "每日心得"
 THICK_BOTTOM = Side(style="thick", color="000000")
-NOTE_HEADERS = ("賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
-ARCHIVE_HEADERS = ("場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
+NOTE_HEADERS = ("每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
+ARCHIVE_HEADERS = ("場次", "每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 DATE_AT_START = re.compile(r"^\s*(\d{1,2})-(\d{1,2})")
 TITLE_STAMP = re.compile(r"^\s*(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})\s+.+@")
 QUOTE_STAMP = re.compile(r"^\s*(?:(\d{1,2})-(\d{1,2})\s+)?(\d{1,2}):(\d{2})\s*$")
@@ -775,6 +777,7 @@ def _needed_height(cell, width: float) -> float:
 
 def fit_note_archive(ws):
     """賽前想法、比賽結果依文字換行並調整列高，每天最後一列畫粗底線。"""
+    arrange_note_columns(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
         return
@@ -793,7 +796,7 @@ def fit_note_archive(ws):
     for col in note_cols:
         header_name = str(ws.cell(header_row, col).value or "").strip()
         letter = get_column_letter(col)
-        if header_name == "賽前想法":
+        if header_name in ("賽前想法", "賽後想法", DIARY_HEADER):
             ws.column_dimensions[letter].width = THOUGHT_WIDTH
             widths[col] = THOUGHT_WIDTH
         elif header_name == "賽前預測":
@@ -803,9 +806,6 @@ def fit_note_archive(ws):
             ws.column_dimensions[letter].width = VERDICT_WIDTH
             widths[col] = VERDICT_WIDTH
             ws.cell(header_row, col).alignment = CENTER
-        elif header_name == "賽後想法":
-            ws.column_dimensions[letter].width = THOUGHT_WIDTH
-            widths[col] = THOUGHT_WIDTH
         else:
             widths[col] = _column_width(ws, col)
     title_letter = get_column_letter(title_col)
@@ -840,6 +840,10 @@ def fit_note_archive(ws):
             elif header_name == "預測結果":
                 cell.alignment = CENTER
                 fitted = widths[col]
+            elif header_name == DIARY_HEADER:
+                cell.font = DIARY_FONT
+                cell.alignment = NOTE_ALIGN
+                fitted = widths[col] * 11.0 / DIARY_FONT.size
             else:
                 cell.alignment = NOTE_ALIGN
                 fitted = widths[col]
@@ -2222,7 +2226,7 @@ def arrange_note_columns(ws):
     header_row, title_col = _archive_layout(ws)
     if not header_row:
         return
-    for name in ("賽前預測", "預測結果"):
+    for name in (DIARY_HEADER, "賽前預測", "預測結果"):
         _named_column(ws, header_row, name, create=True)
     last = ws.max_column or 1
     found = {}
