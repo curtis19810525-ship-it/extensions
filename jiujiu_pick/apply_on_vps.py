@@ -13,6 +13,7 @@ MARKER = "nba_pick_installed"
 WRAPPER = '''
 # nba_pick_installed
 # pick_two_rows
+# diary_keep
 import nba_pick as _nba_pick
 
 _nba_pick_orig_write = write_game_notes
@@ -96,6 +97,12 @@ def merged_game_notes(*args, **kwargs):
 def write_game_note_archive(*args, **kwargs):
     wb = args[0] if args else kwargs.get("wb")
     game_notes = args[1] if len(args) > 1 else kwargs.get("game_notes")
+    diary = {}
+    try:
+        if wb is not None and "賽事筆記" in getattr(wb, "sheetnames", []):
+            diary = _nba_pick.capture_diary(wb["賽事筆記"])
+    except Exception as exc:
+        print(f"每日心得讀取略過：{exc}")
     saved = _nba_pick_pop(game_notes)
     try:
         result = _nba_pick_orig_archive(*args, **kwargs)
@@ -103,7 +110,7 @@ def write_game_note_archive(*args, **kwargs):
         _nba_pick_put(game_notes, saved)
     try:
         if wb is not None and isinstance(game_notes, dict):
-            _nba_pick.archive_picks(wb, game_notes)
+            _nba_pick.archive_picks(wb, game_notes, diary)
     except Exception as exc:
         print(f"賽前預測存檔略過：{exc}")
     return result
@@ -147,6 +154,13 @@ def install(root: Path, module_source: Path) -> str:
         head = text.split("# " + MARKER, 1)[0].rstrip()
         notes.write_text(head + "\n\n" + WRAPPER.lstrip("\n"), encoding="utf-8")
         print(f"已更新成 AI 與我的預測兩列，備份 {backup.name}")
+    elif "diary_keep" not in text:
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        backup = notes.with_name(f"nba_game_notes.py.bak-pick-{stamp}")
+        shutil.copy2(notes, backup)
+        head = text.split("# " + MARKER, 1)[0].rstrip()
+        notes.write_text(head + "\n\n" + WRAPPER.lstrip("\n"), encoding="utf-8")
+        print(f"已讓每日心得在更新時保留，備份 {backup.name}")
     else:
         print("賽前預測已經掛過，只更新 nba_pick.py")
     _widen_period_block(root)

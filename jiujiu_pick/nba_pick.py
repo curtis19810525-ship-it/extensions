@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
+import time
+import urllib.request
 from copy import copy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -41,9 +45,20 @@ PUSH_FILL = PatternFill(fill_type="solid", fgColor="D9D9D9")
 PUSH_FONT = Font(bold=True, size=16, color="595959")
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
+TITLE_FONT = Font(size=15, color="000000")
+TITLE_ALIGN = Alignment(horizontal="center", vertical="top", wrap_text=True)
+TITLE_WIDTH = 16
+THOUGHT_WIDTH = 48
+PICK_FONT = Font(size=18, color="000000")
+PICK_WIDTH = 12
+VERDICT_WIDTH = 14
+DIARY_FONT = Font(size=16, color="000000")
+DIARY_HEADER = "每日心得"
+DIARY_FILL = PatternFill(fill_type="solid", fgColor="D6EAF8")
+DIARY_ALIGN = Alignment(horizontal="left", vertical="center", wrap_text=True)
 THICK_BOTTOM = Side(style="thick", color="000000")
-NOTE_HEADERS = ("賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
-ARCHIVE_HEADERS = ("場次", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
+NOTE_HEADERS = ("每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
+ARCHIVE_HEADERS = ("場次", "每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 DATE_AT_START = re.compile(r"^\s*(\d{1,2})-(\d{1,2})")
 TITLE_STAMP = re.compile(r"^\s*(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})\s+.+@")
 QUOTE_STAMP = re.compile(r"^\s*(?:(\d{1,2})-(\d{1,2})\s+)?(\d{1,2}):(\d{2})\s*$")
@@ -173,13 +188,23 @@ def margin_text(team: str, margin: float) -> str:
     return f"{team}輸{number}分"
 
 
+def _score_aliases(name: str):
+    text = strip_role(name)
+    aliases = []
+    for alias in (text, text[-3:] if len(text) >= 3 else "", text[-2:] if len(text) >= 2 else ""):
+        if alias and alias not in aliases:
+            aliases.append(alias)
+    return aliases
+
+
 def score_after(name: str, text: str):
     if not name:
         return None
-    matched = re.search(re.escape(name) + r"\s*(\d{2,3})(?!\d)", text)
-    if not matched:
-        return None
-    return int(matched.group(1))
+    for alias in _score_aliases(name):
+        matched = re.search(re.escape(alias) + r"\s*(\d{2,3})(?!\d)", text)
+        if matched:
+            return int(matched.group(1))
+    return None
 
 
 def resolve_home_margin(result, home: str, away: str):
@@ -205,7 +230,8 @@ def resolve_home_margin(result, home: str, away: str):
     if matched:
         return -float(matched.group(1))
     matched = re.search(
-        r"[（(]客[)）][^\d（(]{0,12}(\d{2,3})\s*[/／]\s*[（(]主[)）][^\d（(]{0,12}(\d{2,3})",
+        rf"[（(]客[)）]\s*(?:{_TEAM_TOKEN})?\s*(\d{{2,3}})"
+        rf"\s*[/／]\s*[（(]主[)）]\s*(?:{_TEAM_TOKEN})?\s*(\d{{2,3}})",
         text,
     )
     if matched:
@@ -221,10 +247,18 @@ def resolve_home_margin(result, home: str, away: str):
     return None
 
 
+def _canon_club(name) -> str:
+    """塞爾蒂克、賽爾蒂克、塞爾提克視為同一隊。"""
+    text = strip_role(name)
+    for old in ("賽爾提克", "賽爾蒂克", "塞爾提克"):
+        text = text.replace(old, "塞爾蒂克")
+    return text
+
+
 def same_team(left, right) -> bool:
     """黃蜂與夏洛特黃蜂、巫師與華盛頓巫師視為同一隊。"""
-    a = strip_role(left)
-    b = strip_role(right)
+    a = _canon_club(left)
+    b = _canon_club(right)
     if not a or not b:
         return False
     if a == b:
@@ -235,12 +269,40 @@ def same_team(left, right) -> bool:
 
 def teams_from_title(title):
     text = str(title or "").strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) >= 2 and lines[-2].endswith("@") and "@" not in lines[0]:
+        return strip_role(lines[-1]), lines[-2][:-1].strip()
     if "@" not in text:
         return "", ""
     left, right = text.split("@", 1)
     away = re.sub(r"^.*?\d{1,2}:\d{2}\s*", "", left).strip()
     away = re.sub(r"^\d{1,2}-\d{1,2}\s*", "", away).strip()
     return strip_role(right), strip_role(away)
+
+
+def display_club(name) -> str:
+    """欄寬放得下的隊名。丹佛金塊維持原名，費城76人顯示成 76人。"""
+    text = strip_role(name)
+    if "76人" in text:
+        return "76人"
+    for nick in ("塞爾蒂克", "獨行俠", "拓荒者"):
+        if text.endswith(nick):
+            return nick
+    if len(text) <= 4:
+        return text
+    return text[-2:] if len(text) >= 2 else text
+
+
+def format_archive_title(title) -> str:
+    """12-3 08:00、丹佛金塊@、76人（主）由上到下三行。"""
+    text = str(title or "").strip()
+    key = _title_key(text)
+    home, away = teams_from_title(text)
+    if not key or not home or not away:
+        return text
+    _year, month, day, hour, minute = key
+    stamp = f"{int(month)}-{int(day)} {int(hour):02d}:{int(minute):02d}"
+    return f"{stamp}\n{display_club(away)}@\n{display_club(home)}（主）"
 
 
 def grade_pick(pick, home: str, away: str, home_margin: float):
@@ -542,6 +604,7 @@ def label_spread_headers(ws, pick_row: int):
 
 
 def render_pick(ws, title, row, game_notes, last_col=None):
+    fill_sheet_finals(ws)
     label_spread_headers(ws, row)
     home, away, signed, suffix, on_home = read_latest_line(ws, row)
     options = menu_options(home, away, signed, suffix, on_home)
@@ -714,8 +777,144 @@ def _needed_height(cell, width: float) -> float:
     return min(409, lines * (float(size) + 4) + 4)
 
 
-def fit_note_archive(ws):
+def _diary_column(ws):
+    header_row, _title_col = _archive_layout(ws)
+    if not header_row:
+        return None, None
+    return header_row, _named_column(ws, header_row, DIARY_HEADER, create=False)
+
+
+def _prefer_diary(current, saved) -> str:
+    current = str(current or "").strip()
+    saved = str(saved or "").strip()
+    if not saved or saved in current:
+        return current
+    if not current or current in saved:
+        return saved
+    return saved + "\n" + current
+
+
+def _merge_saved_diary(saved, captured):
+    merged = dict(saved or {})
+    for day, text in (captured or {}).items():
+        merged[day] = _prefer_diary(merged.get(day, ""), text)
+    return merged
+
+
+def capture_diary(ws):
+    """依日期留下每日心得。合併儲存格的文字在左上角。"""
+    header_row, title_col = _archive_layout(ws)
+    _header, diary = _diary_column(ws)
+    if not header_row or not title_col or not diary:
+        return {}
+    saved = {}
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        day = _row_date(ws.cell(row, title_col).value)
+        if day is None:
+            continue
+        text = str(ws.cell(row, diary).value or "").strip()
+        if text:
+            saved[day] = _prefer_diary(saved.get(day, ""), text)
+    return saved
+
+
+def restore_diary(ws, saved):
+    """把記下來的每日心得寫回該天第一場。沒有新內容時不覆蓋。"""
+    if not saved:
+        return
+    release_diary_merges(ws)
+    header_row, title_col = _archive_layout(ws)
+    _header, diary = _diary_column(ws)
+    if not header_row or not title_col or not diary:
+        return
+    groups = {}
+    order = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        day = _row_date(ws.cell(row, title_col).value)
+        if day is None:
+            continue
+        if day not in groups:
+            order.append(day)
+            groups[day] = []
+        groups[day].append(row)
+    for day in order:
+        rows = groups[day]
+        current = ""
+        for row in rows:
+            current = _prefer_diary(current, ws.cell(row, diary).value)
+        kept = _prefer_diary(current, saved.get(day, ""))
+        if not kept:
+            continue
+        ws.cell(rows[0], diary, kept)
+        for row in rows[1:]:
+            if str(ws.cell(row, diary).value or "").strip() == kept:
+                ws.cell(row, diary, None)
+
+
+def release_diary_merges(ws):
+    """拆開每日心得的合併。文字留在該天第一場，避免刪列或排序時丟字。"""
+    _header_row, diary = _diary_column(ws)
+    if not diary:
+        return
+    for merged in list(ws.merged_cells.ranges):
+        if merged.min_col == diary and merged.max_col == diary:
+            ws.unmerge_cells(str(merged))
+
+
+def merge_daily_diary(ws, dated, diary_col, saved=None):
+    """同一天的每日心得合成一格。"""
+    if not diary_col or not dated:
+        return
+    groups = []
+    current = []
+    current_day = None
+    for row, day in dated:
+        if current and day != current_day:
+            groups.append((current_day, current))
+            current = []
+        current.append(row)
+        current_day = day
+    if current:
+        groups.append((current_day, current))
+    fitted = THOUGHT_WIDTH * 11.0 / DIARY_FONT.size
+    saved = saved or {}
+    for day, rows in groups:
+        parts = []
+        for row in rows:
+            text = str(ws.cell(row, diary_col).value or "").strip()
+            if text and text not in parts:
+                parts.append(text)
+        kept = _prefer_diary("\n".join(parts), saved.get(day, ""))
+        top = ws.cell(rows[0], diary_col, kept or None)
+        top.font = DIARY_FONT
+        top.alignment = DIARY_ALIGN
+        top.fill = DIARY_FILL
+        for row in rows[1:]:
+            cell = ws.cell(row, diary_col, None)
+            cell.fill = DIARY_FILL
+            cell.font = DIARY_FONT
+            cell.alignment = DIARY_ALIGN
+        if len(rows) >= 2:
+            ws.merge_cells(
+                start_row=rows[0],
+                start_column=diary_col,
+                end_row=rows[-1],
+                end_column=diary_col,
+            )
+        if not parts:
+            continue
+        needed = _needed_height(top, fitted)
+        total = sum(ws.row_dimensions[row].height or 18 for row in rows)
+        if needed > total:
+            last = rows[-1]
+            ws.row_dimensions[last].height = (ws.row_dimensions[last].height or 18) + (needed - total)
+
+
+def fit_note_archive(ws, diary=None):
     """賽前想法、比賽結果依文字換行並調整列高，每天最後一列畫粗底線。"""
+    diary = _merge_saved_diary(diary, capture_diary(ws))
+    release_diary_merges(ws)
+    arrange_note_columns(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
         return
@@ -730,20 +929,63 @@ def fit_note_archive(ws):
     if not note_cols:
         note_cols = [2, 3]
         last_col = max(last_col, 3)
-    widths = {col: _column_width(ws, col) for col in note_cols}
+    widths = {}
+    for col in note_cols:
+        header_name = str(ws.cell(header_row, col).value or "").strip()
+        letter = get_column_letter(col)
+        if header_name in ("賽前想法", "賽後想法", DIARY_HEADER):
+            ws.column_dimensions[letter].width = THOUGHT_WIDTH
+            widths[col] = THOUGHT_WIDTH
+        elif header_name == "賽前預測":
+            ws.column_dimensions[letter].width = PICK_WIDTH
+            widths[col] = PICK_WIDTH
+        elif header_name == "預測結果":
+            ws.column_dimensions[letter].width = VERDICT_WIDTH
+            widths[col] = VERDICT_WIDTH
+            ws.cell(header_row, col).alignment = CENTER
+        else:
+            widths[col] = _column_width(ws, col)
+    title_letter = get_column_letter(title_col)
+    ws.column_dimensions[title_letter].width = TITLE_WIDTH
+    header = ws.cell(header_row, title_col)
+    header.font = Font(bold=True, size=14, color="1F4E79")
+    header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     dated = []
     for row in range(header_row + 1, (ws.max_row or header_row) + 1):
-        title = str(ws.cell(row, title_col).value or "").strip()
+        title_cell = ws.cell(row, title_col)
+        title = str(title_cell.value or "").strip()
+        if title:
+            shown = format_archive_title(title)
+            if shown != title:
+                title_cell.value = shown
+                title = shown
+            title_cell.font = TITLE_FONT
+            title_cell.alignment = TITLE_ALIGN
         if not title:
             continue
         day = _row_date(title)
         if day is not None:
             dated.append((row, day))
-        height = 18.0
+        height = _needed_height(title_cell, TITLE_WIDTH)
         for col in note_cols:
             cell = ws.cell(row, col)
-            cell.alignment = NOTE_ALIGN
-            height = max(height, _needed_height(cell, widths[col]))
+            header_name = str(ws.cell(header_row, col).value or "").strip()
+            if header_name == "賽前預測":
+                cell.font = PICK_FONT
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                fitted = widths[col] * 11.0 / PICK_FONT.size
+            elif header_name == "預測結果":
+                cell.alignment = CENTER
+                fitted = widths[col]
+            elif header_name == DIARY_HEADER:
+                cell.font = DIARY_FONT
+                cell.alignment = DIARY_ALIGN
+                cell.fill = DIARY_FILL
+                continue
+            else:
+                cell.alignment = NOTE_ALIGN
+                fitted = widths[col]
+            height = max(height, _needed_height(cell, fitted))
         ws.row_dimensions[row].height = height
     boundaries = set()
     for index, (row, day) in enumerate(dated):
@@ -761,6 +1003,8 @@ def fit_note_archive(ws):
             if side is None and current != "thick":
                 continue
             _with_bottom(cell, side if side is not None else Side())
+    _header_row, diary_col = _diary_column(ws)
+    merge_daily_diary(ws, dated, diary_col, diary)
 
 
 def archive_into(notes, wb, seen):
@@ -877,6 +1121,9 @@ def _permute_rows(ws, order):
         mapped = [mapping[row] for row in rows]
         if max(mapped) - min(mapped) + 1 != len(mapped):
             continue
+        _hoist_merged_value(
+            ws, min(mapped), max(mapped), merged.min_col, merged.max_col
+        )
         ws.merge_cells(
             start_row=min(mapped),
             start_column=merged.min_col,
@@ -884,6 +1131,20 @@ def _permute_rows(ws, order):
             end_column=merged.max_col,
         )
     _remap_validations(ws, mapping)
+
+
+def _hoist_merged_value(ws, min_row, max_row, min_col, max_col):
+    """合併會丟掉左上角以外的文字，先把內容搬到左上角。"""
+    for col in range(min_col, max_col + 1):
+        found = None
+        for row in range(min_row, max_row + 1):
+            value = ws.cell(row, col).value
+            if value not in (None, "") and str(value).strip():
+                found = (row, value)
+                break
+        if found and found[0] != min_row:
+            ws.cell(min_row, col, found[1])
+            ws.cell(found[0], col, None)
 
 
 def _remap_validations(ws, mapping):
@@ -943,7 +1204,8 @@ def _normalize_block(ws, rows, title_key):
     return rows[:header_at + 1] + quotes + tail
 
 
-_RESULT_CLUB = re.compile(r"[（(](客|主)[)）]\s*([^\d/，,；;（(\s]{1,8})")
+_TEAM_TOKEN = r"(?:76人|[\u4e00-\u9fff]{1,8})"
+_RESULT_CLUB = re.compile(rf"[（(](客|主)[)）]\s*({_TEAM_TOKEN})")
 
 
 def _note_groups(ws, rows):
@@ -1147,7 +1409,10 @@ def _drop_unmatched_note(ws, rows):
 
 
 def _normalize_note_text(text):
-    return str(text or "").replace("塞爾提克", "塞爾蒂克").strip()
+    value = str(text or "")
+    for old in ("塞爾提克", "賽爾提克", "賽爾蒂克"):
+        value = value.replace(old, "塞爾蒂克")
+    return value.strip()
 
 
 def _note_body(ws, row):
@@ -1183,19 +1448,47 @@ def _score_items(text):
     return items
 
 
+def _team_aliases(full):
+    aliases = [full]
+    if len(full) >= 3:
+        aliases.append(full[-3:])
+    if len(full) >= 2:
+        aliases.append(full[-2:])
+    return [alias for alias in aliases if len(alias) >= 2]
+
+
 def _mentioned_teams(text, roster):
     raw = _normalize_note_text(text)
-    found = []
+    pairs = []
     for full in sorted(set(roster), key=len, reverse=True):
-        aliases = [full]
-        if len(full) >= 3:
-            aliases.append(full[-3:])
-        if len(full) >= 2:
-            aliases.append(full[-2:])
-        if any(len(alias) >= 2 and alias in raw for alias in aliases):
-            if not any(same_team(full, got) for got in found):
-                found.append(full)
+        for alias in _team_aliases(full):
+            pairs.append((alias, full))
+    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+    occupied = [False] * (len(raw) + 1)
+    found = []
+    for alias, full in pairs:
+        start = 0
+        while True:
+            at = raw.find(alias, start)
+            if at < 0:
+                break
+            end = at + len(alias)
+            if not any(occupied[at:end]):
+                for index in range(at, end):
+                    occupied[index] = True
+                if not any(same_team(full, got) for got in found):
+                    found.append(full)
+                break
+            start = at + 1
     return found
+
+
+def _note_fits(text, block, roster):
+    mentioned = _mentioned_teams(text, roster)
+    if not mentioned:
+        return False
+    home, away = block["teams"]
+    return all(same_team(name, home) or same_team(name, away) for name in mentioned)
 
 
 def _best_note_block(text, blocks):
@@ -1230,6 +1523,364 @@ def _set_note_body(ws, row, text):
         _assign(ws.cell(row, col), text if col == 2 else None)
 
 
+def _recommendation_keys(ws, rows):
+    """這一場 AI推薦、我的推薦實際選到的句子。"""
+    header = None
+    for row in rows:
+        if str(ws.cell(row, 1).value or "").strip() == PICK_LABEL:
+            header = row
+            break
+    if header is None:
+        return set()
+    columns = []
+    for col in range(2, 8):
+        name = str(ws.cell(header, col).value or "").strip()
+        if name in (AI_KEY, MINE_KEY, LEGACY_KEY):
+            columns.append(col)
+    if not columns:
+        columns = [2, 5]
+    value_row = None
+    seen = False
+    for row in rows:
+        if row == header:
+            seen = True
+            continue
+        if not seen:
+            continue
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker in NOTE_LABELS or marker in QUOTE_STOPS or _title_key(marker) is not None:
+            break
+        value_row = row
+        break
+    if value_row is None:
+        return set()
+    keys = set()
+    for col in columns:
+        value = ws.cell(value_row, col).value
+        if not isinstance(value, str) or not value.strip():
+            continue
+        text = value.strip()
+        if parse_pick(text):
+            keys.add(_compact(text))
+            base = base_pick(text)
+            if base:
+                keys.add(_compact(base))
+    return keys
+
+
+def _is_pick_echo(text, keys):
+    raw = _compact(text)
+    if not raw or not keys:
+        return False
+    if raw in keys:
+        return True
+    base = _compact(base_pick(text))
+    return bool(base) and base in keys
+
+
+def clear_recommendation_echoes(ws):
+    """選項只留在我的推薦，不要抄進賽前想法或賽後想法。"""
+    last = ws.max_row or 1
+    blocks = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    for rows in blocks:
+        keys = _recommendation_keys(ws, rows)
+        if not keys:
+            continue
+        for row in rows:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker not in ("賽前想法", "賽後想法"):
+                continue
+            if _is_pick_echo(_note_body(ws, row), keys):
+                _set_note_body(ws, row, None)
+
+
+ABBR_NAME = {
+    "ATL": "老鷹", "BOS": "塞爾蒂克", "BKN": "籃網", "CHA": "黃蜂",
+    "CHI": "公牛", "CLE": "騎士", "DAL": "獨行俠", "DEN": "金塊",
+    "DET": "活塞", "GS": "勇士", "GSW": "勇士", "HOU": "火箭",
+    "IND": "溜馬", "LAC": "快艇", "LAL": "湖人", "MEM": "灰熊",
+    "MIA": "熱火", "MIL": "公鹿", "MIN": "灰狼", "NO": "鵜鶘",
+    "NOP": "鵜鶘", "NY": "尼克", "NYK": "尼克", "OKC": "雷霆",
+    "ORL": "魔術", "PHI": "76人", "PHX": "太陽", "POR": "拓荒者",
+    "SAC": "國王", "SA": "馬刺", "SAS": "馬刺", "TOR": "暴龍",
+    "UTA": "爵士", "UTAH": "爵士", "WAS": "巫師", "WSH": "巫師",
+}
+_FINALS_CACHE = None
+
+
+def _cover_tail(margin, home_spread):
+    """正的 home_spread 代表主隊讓分。過盤指讓分方有過。"""
+    if home_spread is None:
+        return ""
+    spread = float(home_spread)
+    if spread > 0:
+        diff = float(margin) - spread
+    elif spread < 0:
+        diff = -float(margin) - abs(spread)
+    else:
+        diff = float(margin)
+    if abs(diff) < 0.01:
+        return "，讓分走盤"
+    if diff > 0:
+        return "，讓分過盤"
+    return "，讓分沒過"
+
+
+def result_sentence(home, away, home_score, away_score, home_spread=None):
+    margin = int(home_score) - int(away_score)
+    if margin > 0:
+        who = f"（主）{home}贏{margin}分"
+    elif margin < 0:
+        who = f"（客）{away}贏{-margin}分"
+    else:
+        who = "平手"
+    return (
+        f"（客）{away}{int(away_score)}/（主）{home}{int(home_score)}，"
+        f"{who}{_cover_tail(margin, home_spread)}"
+    )
+
+
+def finals_from_scoreboard(payload):
+    finals = []
+    for event in payload.get("events") or []:
+        competitions = event.get("competitions") or []
+        if not competitions:
+            continue
+        comp = competitions[0]
+        status = (comp.get("status") or {}).get("type") or {}
+        if not status.get("completed"):
+            continue
+        home = away = None
+        home_score = away_score = None
+        for side in comp.get("competitors") or []:
+            abbr = str((side.get("team") or {}).get("abbreviation") or "").upper()
+            name = ABBR_NAME.get(abbr)
+            try:
+                score = int(side.get("score"))
+            except (TypeError, ValueError):
+                score = None
+            if side.get("homeAway") == "home":
+                home, home_score = name, score
+            else:
+                away, away_score = name, score
+        if home and away and home_score is not None and away_score is not None:
+            finals.append({
+                "home": home,
+                "away": away,
+                "home_score": home_score,
+                "away_score": away_score,
+            })
+    return finals
+
+
+def _closing_home_spread(ws, rows):
+    pick_row = None
+    for row in rows:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker == PICK_LABEL or marker in NOTE_LABELS:
+            pick_row = row
+            break
+    if pick_row is None:
+        return None
+    _home, _away, signed, _suffix, _on_home = read_latest_line(ws, pick_row)
+    if signed is None:
+        return None
+    return float(signed)
+
+
+def _iter_game_blocks(ws):
+    blocks = []
+    current = None
+    for row in range(1, (ws.max_row or 1) + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    return blocks
+
+
+def apply_finals(ws, finals):
+    """完賽比分寫進對得上、而且比賽結果還是空的那一場。"""
+    written = []
+    for rows in _iter_game_blocks(ws):
+        title = str(ws.cell(rows[0], 1).value or "")
+        home, away = teams_from_title(title)
+        result_row = None
+        for row in rows:
+            if str(ws.cell(row, 1).value or "").strip() == "比賽結果":
+                result_row = row
+                break
+        if result_row is None or _note_body(ws, result_row):
+            continue
+        final = next(
+            (
+                item for item in finals
+                if same_team(home, item["home"]) and same_team(away, item["away"])
+            ),
+            None,
+        )
+        if final is None:
+            continue
+        sentence = result_sentence(
+            final["home"],
+            final["away"],
+            final["home_score"],
+            final["away_score"],
+            _closing_home_spread(ws, rows),
+        )
+        _set_note_body(ws, result_row, sentence)
+        written.append((title, sentence))
+    return written
+
+
+def _sheet_score_days(ws):
+    days = []
+    for row in range(1, (ws.max_row or 1) + 1):
+        key = _title_key(ws.cell(row, 1).value)
+        if not key:
+            continue
+        year, month, day = key[:3]
+        current = date(int(year), int(month), int(day))
+        for item in (current, current - timedelta(days=1)):
+            if item not in days:
+                days.append(item)
+    return days
+
+
+def fetch_scoreboard(day):
+    url = (
+        "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+        f"?dates={day:%Y%m%d}"
+    )
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def load_espn_finals(ws):
+    finals = []
+    seen = set()
+    for day in _sheet_score_days(ws):
+        try:
+            payload = fetch_scoreboard(day)
+        except Exception:
+            continue
+        for item in finals_from_scoreboard(payload):
+            key = (item["away"], item["home"], item["away_score"], item["home_score"])
+            if key in seen:
+                continue
+            seen.add(key)
+            finals.append(item)
+    return finals
+
+
+def fill_sheet_finals(ws):
+    """抓已結束的比分，補進空白的比賽結果。十五分鐘內不重複抓。"""
+    global _FINALS_CACHE
+    if os.environ.get("NBA_AUTO_FINALS", "1") == "0":
+        return []
+    now = time.time()
+    cached = _FINALS_CACHE
+    if cached and now - cached[0] < 900:
+        finals = cached[1]
+    else:
+        try:
+            finals = load_espn_finals(ws)
+        except Exception:
+            return []
+        _FINALS_CACHE = (now, finals)
+    if not finals:
+        return []
+    return apply_finals(ws, finals)
+
+
+def fill_empty_results(ws, specs):
+    """比賽結果還是空的，而且隊名對得上時，補上完賽比分。已有比分的不覆蓋。"""
+    written = []
+    last = ws.max_row or 1
+    blocks = []
+    current = None
+    for row in range(1, last + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            current = [row]
+            blocks.append(current)
+            continue
+        if current is not None:
+            current.append(row)
+    for rows in blocks:
+        title = str(ws.cell(rows[0], 1).value or "")
+        home, away = teams_from_title(title)
+        result_row = None
+        for row in rows:
+            if str(ws.cell(row, 1).value or "").strip() == "比賽結果":
+                result_row = row
+                break
+        if result_row is None or _note_body(ws, result_row):
+            continue
+        for away_name, home_name, sentence in specs:
+            if same_team(away, away_name) and same_team(home, home_name):
+                _set_note_body(ws, result_row, sentence)
+                written.append((title, sentence))
+                break
+    return written
+
+
+def restore_missing_notes(ws, backup):
+    """備份裡還在、現在被清掉的賽前想法和賽後想法，補回原場。比分和推薦選項不補。"""
+    old_games = _period_note_index(backup)
+    restored = []
+    for game in _period_note_index(ws):
+        matches = [
+            item for item in old_games
+            if _same_game(item["key"], item["teams"], game["key"], game["teams"])
+        ]
+        if not matches:
+            continue
+        previous = matches[0]
+        picks = set(game["picks"]) | set(previous["picks"])
+        for label in ("賽前想法", "賽後想法"):
+            current = game["notes"].get(label)
+            old = previous["notes"].get(label)
+            if not current or not old or current["text"] or not old["text"]:
+                continue
+            if _score_items(old["text"]) or _is_pick_echo(old["text"], picks):
+                continue
+            _set_note_body(ws, current["row"], old["text"])
+            restored.append(old["text"])
+    return restored
+
+
+def _period_note_index(ws):
+    indexed = []
+    for rows in _iter_game_blocks(ws):
+        title = str(ws.cell(rows[0], 1).value or "")
+        notes = {}
+        for row in rows:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker in ("賽前想法", "比賽結果", "賽後想法"):
+                notes[marker] = {"row": row, "text": _note_body(ws, row)}
+        indexed.append({
+            "key": _title_key(title),
+            "teams": teams_from_title(title),
+            "notes": notes,
+            "picks": _recommendation_keys(ws, rows),
+        })
+    return indexed
+
+
 def rehome_period_notes(ws):
     """賽前想法和比分只留在隊名相符的那一場，對不上的清掉。"""
     last = ws.max_row or 1
@@ -1259,8 +1910,23 @@ def rehome_period_notes(ws):
             if body:
                 texts.append(body)
         parsed.append({"rows": rows, "teams": (home, away), "notes": notes, "texts": texts})
+    roster = [name for block in parsed for name in block["teams"] if name]
     plan = {id(block): {} for block in parsed}
     used_scores = set()
+    used_notes = set()
+    for block in parsed:
+        picks = _recommendation_keys(ws, block["rows"])
+        for label in ("賽前想法", "賽後想法"):
+            row = block["notes"].get(label)
+            if row is None:
+                continue
+            body = _note_body(ws, row)
+            if not body or _score_items(body) or _is_placeholder_result(body):
+                continue
+            if _is_pick_echo(body, picks) or not _note_fits(body, block, roster):
+                continue
+            plan[id(block)][label] = body
+            used_notes.add(_compact(body))
     for block in parsed:
         for text in block["texts"]:
             for score in _score_items(text):
@@ -1275,7 +1941,7 @@ def rehome_period_notes(ws):
                     continue
                 slot["比賽結果"] = score
                 used_scores.add(key)
-    used_notes = set(used_scores)
+    used_notes.update(used_scores)
     for block in parsed:
         for text in block["texts"]:
             if _score_items(text) or _is_placeholder_result(text):
@@ -1328,6 +1994,7 @@ def rehome_period_notes(ws):
             destination = "比賽結果" if _score_items(current) else label
             if owner is not None and owner is not block and destination in owner["notes"]:
                 _set_note_body(ws, row, None)
+    clear_recommendation_echoes(ws)
 
 
 def order_period_sheet(ws):
@@ -1381,7 +2048,265 @@ def order_period_sheet(ws):
     _permute_rows(ws, ordered)
 
 
+def _score_fits(text, home, away):
+    items = _score_items(text)
+    if not items:
+        return True
+    for item in items:
+        clubs = _RESULT_CLUB.findall(item)
+        guest = next((name for role, name in clubs if role == "客"), "")
+        host = next((name for role, name in clubs if role == "主"), "")
+        if not (guest and host and same_team(guest, away) and same_team(host, home)):
+            return False
+    return True
+
+
+def _period_games(ws):
+    games = []
+    current = None
+    rows = None
+    for row in range(1, (ws.max_row or 1) + 1):
+        text = str(ws.cell(row, 1).value or "").strip()
+        if _title_key(text) is not None:
+            if current is not None and rows is not None:
+                current["picks"] = _recommendation_keys(ws, rows)
+            current = {
+                "key": _title_key(text),
+                "teams": teams_from_title(text),
+                "notes": {},
+                "picks": set(),
+            }
+            rows = [row]
+            games.append(current)
+            continue
+        if current is None:
+            continue
+        rows.append(row)
+        if text in NOTE_LABELS:
+            body = _note_body(ws, row)
+            if body and not _is_pick_echo(body, _recommendation_keys(ws, rows)):
+                current["notes"][text] = body
+    if current is not None and rows is not None:
+        current["picks"] = _recommendation_keys(ws, rows)
+    return games
+
+
+def _titles_match(left, right) -> bool:
+    if str(left or "").strip() == str(right or "").strip():
+        return True
+    return _same_game(
+        _title_key(left),
+        teams_from_title(left),
+        _title_key(right),
+        teams_from_title(right),
+    )
+
+
+def _same_game(left_key, left_teams, right_key, right_teams):
+    left_home, left_away = left_teams
+    right_home, right_away = right_teams
+    if not (same_team(left_home, right_home) and same_team(left_away, right_away)):
+        return False
+    if left_key and right_key and left_key != right_key:
+        return False
+    return True
+
+
+def _best_archive_row(text, rows):
+    roster = [name for item in rows for name in item["teams"] if name]
+    mentioned = _mentioned_teams(text, roster)
+    if not mentioned:
+        return None
+    ranked = []
+    for item in rows:
+        home, away = item["teams"]
+        if not all(same_team(name, home) or same_team(name, away) for name in mentioned):
+            continue
+        if not _score_fits(text, home, away):
+            continue
+        present = any(
+            _normalize_note_text(got) == _normalize_note_text(text)
+            for got in item["cells"].values()
+            if got
+        )
+        ranked.append((present, len(mentioned), -item["row"], item))
+    if not ranked:
+        return None
+    ranked.sort(reverse=True)
+    if ranked[0][0] or len(ranked) == 1:
+        return ranked[0][3]
+    return None
+
+
+def sync_archive_notes(period, archive):
+    """賽事筆記的想法和比分，跟時段觀察同一場對齊。"""
+    games = _period_games(period)
+    header_row, title_col = _archive_layout(archive)
+    if not header_row or not title_col or not games:
+        return
+    columns = {}
+    for label in NOTE_LABELS:
+        col = _named_column(archive, header_row, label, create=False)
+        if col:
+            columns[label] = col
+    if not columns:
+        return
+    rows = []
+    for row in range(header_row + 1, (archive.max_row or header_row) + 1):
+        title = str(archive.cell(row, title_col).value or "").strip()
+        key = _title_key(title)
+        if key is None:
+            continue
+        cells = {}
+        for label, col in columns.items():
+            value = archive.cell(row, col).value
+            cells[label] = _normalize_note_text(value) if isinstance(value, str) else ""
+        picks = set()
+        for name in (AI_KEY, MINE_KEY, LEGACY_KEY):
+            col = _named_column(archive, header_row, name, create=False)
+            if not col:
+                continue
+            chosen = archive.cell(row, col).value
+            if isinstance(chosen, str) and parse_pick(chosen):
+                picks.add(_compact(chosen.strip()))
+                base = base_pick(chosen)
+                if base:
+                    picks.add(_compact(base))
+        rows.append({
+            "row": row,
+            "key": key,
+            "teams": teams_from_title(title),
+            "cells": cells,
+            "picks": picks,
+        })
+    if not rows:
+        return
+
+    def find_row(game):
+        hits = [
+            item for item in rows
+            if _same_game(item["key"], item["teams"], game["key"], game["teams"])
+        ]
+        if len(hits) == 1:
+            return hits[0]
+        for item in hits:
+            if item["key"] == game["key"]:
+                return item
+        return None
+
+    plan = {item["row"]: {} for item in rows}
+    claimed = set()
+    for game in games:
+        target = find_row(game)
+        if target is None:
+            continue
+        target["picks"].update(game.get("picks") or set())
+        for label, text in game["notes"].items():
+            if label not in columns or not text:
+                continue
+            if label in ("賽前想法", "賽後想法") and _is_pick_echo(text, game.get("picks")):
+                continue
+            plan[target["row"]][label] = text
+            claimed.add(_compact(text))
+    for item in rows:
+        for label, text in item["cells"].items():
+            if not text or _compact(text) in claimed or _is_placeholder_result(text):
+                continue
+            if label in ("賽前想法", "賽後想法") and _is_pick_echo(text, item["picks"]):
+                continue
+            target = _best_archive_row(text, rows)
+            if target is None:
+                continue
+            dest = "比賽結果" if _score_items(text) and "比賽結果" in columns else label
+            if plan[target["row"]].get(dest):
+                continue
+            plan[target["row"]][dest] = text
+            claimed.add(_compact(text))
+    for item in rows:
+        home, away = item["teams"]
+        for label, text in item["cells"].items():
+            if not text or _compact(text) in claimed or label in plan[item["row"]]:
+                continue
+            if _is_placeholder_result(text) or _score_items(text):
+                continue
+            if label in ("賽前想法", "賽後想法") and _is_pick_echo(text, item["picks"]):
+                continue
+            mentioned = _mentioned_teams(text, [name for row in rows for name in row["teams"] if name])
+            if mentioned and not all(same_team(name, home) or same_team(name, away) for name in mentioned):
+                continue
+            if not _score_fits(text, home, away):
+                continue
+            plan[item["row"]][label] = text
+            claimed.add(_compact(text))
+    for item in rows:
+        for label, col in columns.items():
+            wanted = plan[item["row"]].get(label)
+            current = item["cells"].get(label) or ""
+            if wanted:
+                if _normalize_note_text(current) != _normalize_note_text(wanted):
+                    _assign(archive.cell(item["row"], col), wanted)
+            elif current:
+                _assign(archive.cell(item["row"], col), None)
+
+
+def dedupe_note_archive(ws):
+    """三行場次和原本的一整行標題是同一場。留下內容較多的那一列，其餘刪除。"""
+    diary = capture_diary(ws)
+    release_diary_merges(ws)
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        restore_diary(ws, diary)
+        return 0
+    last_col = ws.max_column or 1
+    groups = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title or _title_key(title) is None:
+            continue
+        placed = False
+        for group in groups:
+            kept = str(ws.cell(group[0], title_col).value or "")
+            if _titles_match(kept, title):
+                group.append(row)
+                placed = True
+                break
+        if not placed:
+            groups.append([row])
+
+    def richness(row):
+        total = 0
+        for col in range(1, last_col + 1):
+            if col == title_col:
+                continue
+            value = ws.cell(row, col).value
+            if value not in (None, ""):
+                total += len(str(value).strip())
+        return total
+
+    remove = []
+    for group in groups:
+        if len(group) < 2:
+            continue
+        keeper = max(group, key=lambda row: (richness(row), -row))
+        for row in group:
+            if row == keeper:
+                continue
+            for col in range(1, last_col + 1):
+                if col == title_col:
+                    continue
+                dest = ws.cell(keeper, col)
+                source = ws.cell(row, col).value
+                if dest.value in (None, "") and source not in (None, ""):
+                    dest.value = source
+            remove.append(row)
+    for row in sorted(remove, reverse=True):
+        ws.delete_rows(row)
+    restore_diary(ws, diary)
+    return len(remove)
+
+
 def order_note_archive(ws):
+    diary = capture_diary(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
         return
@@ -1404,6 +2329,7 @@ def order_note_archive(ws):
     for slot, (source, _key) in zip(slots, ranked):
         order[slot - 1] = source
     _permute_rows(ws, order)
+    restore_diary(ws, diary)
 
 
 def _snapshot_cell(cell):
@@ -1449,6 +2375,9 @@ def _permute_columns(ws, order):
             mapped = [mapping[col] for col in cols]
             if max(mapped) - min(mapped) + 1 != len(set(mapped)):
                 continue
+            _hoist_merged_value(
+                ws, merged.min_row, merged.max_row, min(mapped), max(mapped)
+            )
             ws.merge_cells(
                 start_row=merged.min_row,
                 start_column=min(mapped),
@@ -1463,7 +2392,7 @@ def arrange_note_columns(ws):
     header_row, title_col = _archive_layout(ws)
     if not header_row:
         return
-    for name in ("賽前預測", "預測結果"):
+    for name in (DIARY_HEADER, "賽前預測", "預測結果"):
         _named_column(ws, header_row, name, create=True)
     last = ws.max_column or 1
     found = {}
@@ -1541,18 +2470,31 @@ def fill_archive_verdicts(ws, game_notes=None):
             _paint_verdict(ws.cell(row, verdict_col), status)
 
 
-def present_newest_first(wb):
-    if "時段觀察" in getattr(wb, "sheetnames", []):
+def present_newest_first(wb, diary=None):
+    names = getattr(wb, "sheetnames", [])
+    archive = wb["賽事筆記"] if "賽事筆記" in names else None
+    if archive is not None:
+        diary = _merge_saved_diary(diary, capture_diary(archive))
+    if "賽事筆記" in names:
+        dedupe_note_archive(wb["賽事筆記"])
+    if "時段觀察" in names:
+        fill_sheet_finals(wb["時段觀察"])
         order_period_sheet(wb["時段觀察"])
-    if "賽事筆記" in getattr(wb, "sheetnames", []):
+    if "時段觀察" in names and "賽事筆記" in names:
+        sync_archive_notes(wb["時段觀察"], wb["賽事筆記"])
+    if "賽事筆記" in names:
         order_note_archive(wb["賽事筆記"])
+        fill_archive_verdicts(wb["賽事筆記"])
+        restore_diary(wb["賽事筆記"], diary)
 
 
-def archive_picks(wb, game_notes):
+def archive_picks(wb, game_notes, diary=None):
     if not isinstance(game_notes, dict) or "賽事筆記" not in getattr(wb, "sheetnames", []):
         return
     ws = wb["賽事筆記"]
+    diary = _merge_saved_diary(diary, capture_diary(ws))
     arrange_note_columns(ws)
+    dedupe_note_archive(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row:
         return
@@ -1578,20 +2520,21 @@ def archive_picks(wb, game_notes):
         target = rows.get(title_text)
         if target is None:
             for key, row in rows.items():
-                if key and (key in title_text or title_text in key):
+                if key and _titles_match(key, title_text):
                     target = row
                     break
         if target is None:
             if not stored[AI_KEY] and not stored[MINE_KEY]:
                 continue
             target = (ws.max_row or header_row) + 1
-            ws.cell(target, title_col, title_text)
-            rows[title_text] = target
+            shown = format_archive_title(title_text)
+            ws.cell(target, title_col, shown)
+            rows[shown] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
+    present_newest_first(wb, diary)
     fill_archive_verdicts(ws, game_notes)
-    present_newest_first(wb)
-    fit_note_archive(ws)
+    fit_note_archive(ws, diary)
 
 
 def selftest():
