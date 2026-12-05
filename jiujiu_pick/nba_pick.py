@@ -784,6 +784,73 @@ def _diary_column(ws):
     return header_row, _named_column(ws, header_row, DIARY_HEADER, create=False)
 
 
+def _prefer_diary(current, saved) -> str:
+    current = str(current or "").strip()
+    saved = str(saved or "").strip()
+    if not saved or saved in current:
+        return current
+    if not current or current in saved:
+        return saved
+    return saved + "\n" + current
+
+
+def _merge_saved_diary(saved, captured):
+    merged = dict(saved or {})
+    for day, text in (captured or {}).items():
+        merged[day] = _prefer_diary(merged.get(day, ""), text)
+    return merged
+
+
+def capture_diary(ws):
+    """依日期留下每日心得。合併儲存格的文字在左上角。"""
+    header_row, title_col = _archive_layout(ws)
+    _header, diary = _diary_column(ws)
+    if not header_row or not title_col or not diary:
+        return {}
+    saved = {}
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        day = _row_date(ws.cell(row, title_col).value)
+        if day is None:
+            continue
+        text = str(ws.cell(row, diary).value or "").strip()
+        if text:
+            saved[day] = _prefer_diary(saved.get(day, ""), text)
+    return saved
+
+
+def restore_diary(ws, saved):
+    """把記下來的每日心得寫回該天第一場。沒有新內容時不覆蓋。"""
+    if not saved:
+        return
+    release_diary_merges(ws)
+    header_row, title_col = _archive_layout(ws)
+    _header, diary = _diary_column(ws)
+    if not header_row or not title_col or not diary:
+        return
+    groups = {}
+    order = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        day = _row_date(ws.cell(row, title_col).value)
+        if day is None:
+            continue
+        if day not in groups:
+            order.append(day)
+            groups[day] = []
+        groups[day].append(row)
+    for day in order:
+        rows = groups[day]
+        current = ""
+        for row in rows:
+            current = _prefer_diary(current, ws.cell(row, diary).value)
+        kept = _prefer_diary(current, saved.get(day, ""))
+        if not kept:
+            continue
+        ws.cell(rows[0], diary, kept)
+        for row in rows[1:]:
+            if str(ws.cell(row, diary).value or "").strip() == kept:
+                ws.cell(row, diary, None)
+
+
 def release_diary_merges(ws):
     """拆開每日心得的合併。文字留在該天第一場，避免刪列或排序時丟字。"""
     _header_row, diary = _diary_column(ws)
@@ -794,7 +861,7 @@ def release_diary_merges(ws):
             ws.unmerge_cells(str(merged))
 
 
-def merge_daily_diary(ws, dated, diary_col):
+def merge_daily_diary(ws, dated, diary_col, saved=None):
     """同一天的每日心得合成一格。"""
     if not diary_col or not dated:
         return
@@ -803,20 +870,22 @@ def merge_daily_diary(ws, dated, diary_col):
     current_day = None
     for row, day in dated:
         if current and day != current_day:
-            groups.append(current)
+            groups.append((current_day, current))
             current = []
         current.append(row)
         current_day = day
     if current:
-        groups.append(current)
+        groups.append((current_day, current))
     fitted = THOUGHT_WIDTH * 11.0 / DIARY_FONT.size
-    for rows in groups:
+    saved = saved or {}
+    for day, rows in groups:
         parts = []
         for row in rows:
             text = str(ws.cell(row, diary_col).value or "").strip()
             if text and text not in parts:
                 parts.append(text)
-        top = ws.cell(rows[0], diary_col, "\n".join(parts) if parts else None)
+        kept = _prefer_diary("\n".join(parts), saved.get(day, ""))
+        top = ws.cell(rows[0], diary_col, kept or None)
         top.font = DIARY_FONT
         top.alignment = DIARY_ALIGN
         top.fill = DIARY_FILL
@@ -841,8 +910,9 @@ def merge_daily_diary(ws, dated, diary_col):
             ws.row_dimensions[last].height = (ws.row_dimensions[last].height or 18) + (needed - total)
 
 
-def fit_note_archive(ws):
+def fit_note_archive(ws, diary=None):
     """賽前想法、比賽結果依文字換行並調整列高，每天最後一列畫粗底線。"""
+    diary = _merge_saved_diary(diary, capture_diary(ws))
     release_diary_merges(ws)
     arrange_note_columns(ws)
     header_row, title_col = _archive_layout(ws)
@@ -934,7 +1004,7 @@ def fit_note_archive(ws):
                 continue
             _with_bottom(cell, side if side is not None else Side())
     _header_row, diary_col = _diary_column(ws)
-    merge_daily_diary(ws, dated, diary_col)
+    merge_daily_diary(ws, dated, diary_col, diary)
 
 
 def archive_into(notes, wb, seen):
@@ -1051,6 +1121,9 @@ def _permute_rows(ws, order):
         mapped = [mapping[row] for row in rows]
         if max(mapped) - min(mapped) + 1 != len(mapped):
             continue
+        _hoist_merged_value(
+            ws, min(mapped), max(mapped), merged.min_col, merged.max_col
+        )
         ws.merge_cells(
             start_row=min(mapped),
             start_column=merged.min_col,
@@ -1058,6 +1131,20 @@ def _permute_rows(ws, order):
             end_column=merged.max_col,
         )
     _remap_validations(ws, mapping)
+
+
+def _hoist_merged_value(ws, min_row, max_row, min_col, max_col):
+    """合併會丟掉左上角以外的文字，先把內容搬到左上角。"""
+    for col in range(min_col, max_col + 1):
+        found = None
+        for row in range(min_row, max_row + 1):
+            value = ws.cell(row, col).value
+            if value not in (None, "") and str(value).strip():
+                found = (row, value)
+                break
+        if found and found[0] != min_row:
+            ws.cell(min_row, col, found[1])
+            ws.cell(found[0], col, None)
 
 
 def _remap_validations(ws, mapping):
@@ -2164,9 +2251,11 @@ def sync_archive_notes(period, archive):
 
 def dedupe_note_archive(ws):
     """三行場次和原本的一整行標題是同一場。留下內容較多的那一列，其餘刪除。"""
+    diary = capture_diary(ws)
     release_diary_merges(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
+        restore_diary(ws, diary)
         return 0
     last_col = ws.max_column or 1
     groups = []
@@ -2212,10 +2301,12 @@ def dedupe_note_archive(ws):
             remove.append(row)
     for row in sorted(remove, reverse=True):
         ws.delete_rows(row)
+    restore_diary(ws, diary)
     return len(remove)
 
 
 def order_note_archive(ws):
+    diary = capture_diary(ws)
     header_row, title_col = _archive_layout(ws)
     if not header_row or not title_col:
         return
@@ -2238,6 +2329,7 @@ def order_note_archive(ws):
     for slot, (source, _key) in zip(slots, ranked):
         order[slot - 1] = source
     _permute_rows(ws, order)
+    restore_diary(ws, diary)
 
 
 def _snapshot_cell(cell):
@@ -2283,6 +2375,9 @@ def _permute_columns(ws, order):
             mapped = [mapping[col] for col in cols]
             if max(mapped) - min(mapped) + 1 != len(set(mapped)):
                 continue
+            _hoist_merged_value(
+                ws, merged.min_row, merged.max_row, min(mapped), max(mapped)
+            )
             ws.merge_cells(
                 start_row=merged.min_row,
                 start_column=min(mapped),
@@ -2375,8 +2470,11 @@ def fill_archive_verdicts(ws, game_notes=None):
             _paint_verdict(ws.cell(row, verdict_col), status)
 
 
-def present_newest_first(wb):
+def present_newest_first(wb, diary=None):
     names = getattr(wb, "sheetnames", [])
+    archive = wb["賽事筆記"] if "賽事筆記" in names else None
+    if archive is not None:
+        diary = _merge_saved_diary(diary, capture_diary(archive))
     if "賽事筆記" in names:
         dedupe_note_archive(wb["賽事筆記"])
     if "時段觀察" in names:
@@ -2387,12 +2485,14 @@ def present_newest_first(wb):
     if "賽事筆記" in names:
         order_note_archive(wb["賽事筆記"])
         fill_archive_verdicts(wb["賽事筆記"])
+        restore_diary(wb["賽事筆記"], diary)
 
 
-def archive_picks(wb, game_notes):
+def archive_picks(wb, game_notes, diary=None):
     if not isinstance(game_notes, dict) or "賽事筆記" not in getattr(wb, "sheetnames", []):
         return
     ws = wb["賽事筆記"]
+    diary = _merge_saved_diary(diary, capture_diary(ws))
     arrange_note_columns(ws)
     dedupe_note_archive(ws)
     header_row, title_col = _archive_layout(ws)
@@ -2432,9 +2532,9 @@ def archive_picks(wb, game_notes):
             rows[shown] = target
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
-    present_newest_first(wb)
+    present_newest_first(wb, diary)
     fill_archive_verdicts(ws, game_notes)
-    fit_note_archive(ws)
+    fit_note_archive(ws, diary)
 
 
 def selftest():

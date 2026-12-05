@@ -566,6 +566,28 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(ws["B2"].value, "早上這則\n晚上補一句")
         self.assertEqual({str(item) for item in ws.merged_cells.ranges}, {"B2:B4"})
 
+    def test_diary_survives_when_the_update_clears_the_column(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "每日心得"
+        ws["C1"] = "賽前想法"
+        ws["A2"] = "12-5 10:30\n馬刺@\n獨行俠（主）"
+        ws["B2"] = "今天的心得不能丟"
+        ws["C2"] = "看好馬刺"
+        ws["A3"] = "12-5 08:00\n76人@\n老鷹（主）"
+        ws["C3"] = "看好76人"
+        ws.merge_cells("B2:B3")
+        saved = pick.capture_diary(ws)
+        ws["B2"] = None
+        pick.archive_picks(wb, {
+            "12-5 10:30\n馬刺@\n獨行俠（主）": {"我的推薦": "馬刺讓2分"},
+            "12-5 08:00\n76人@\n老鷹（主）": {"我的推薦": "76人讓1分"},
+        }, saved)
+        self.assertEqual(ws["B2"].value, "今天的心得不能丟")
+        self.assertIn("B2:B3", {str(item) for item in ws.merged_cells.ranges})
+
     def test_newest_game_and_quote_move_to_the_top(self):
         wb = Workbook()
         period = wb.active
