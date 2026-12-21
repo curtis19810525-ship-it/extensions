@@ -1,0 +1,773 @@
+# -*- coding: utf-8 -*-
+"""盤口累積與盤口比對。
+
+每次抓盤後讀「時段觀察」裡出現過的讓分 A、B、C 和獨贏，寫進「盤口累積」。
+同一場、同一組盤口只留一列。比賽結束後補上比分，並依過、倒、走結算。
+「盤口比對」只放時段觀察目前的場次，用累積表查出 B、C、獨贏的歷史結果。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from datetime import datetime
+from openpyxl import load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+SHEET_PERIOD = "時段觀察"
+SHEET_NOTES = "賽事筆記"
+SHEET_ARCHIVE = "盤口累積"
+SHEET_COMPARE = "盤口比對"
+
+ARCHIVE_HEADERS = (
+    "開賽",
+    "客隊",
+    "主隊",
+    "讓分方",
+    "第一次出現",
+    "最後出現",
+    "讓分A",
+    "讓分B",
+    "讓分C",
+    "獨贏客",
+    "獨贏主",
+    "客分",
+    "主分",
+    "A結算",
+    "B結算",
+    "C結算",
+    "獨贏",
+)
+COMPARE_HEADERS = (
+    "開賽",
+    "客隊",
+    "主隊",
+    "讓分方",
+    "讓分A",
+    "讓分B",
+    "B比對",
+    "讓分C",
+    "C比對",
+    "獨贏客",
+    "獨贏主",
+    "獨贏比對",
+)
+
+QUOTE_RE = re.compile(
+    r"[(\uff08]\s*([+-]?\d+(?:\.\d+)?)\s*([+-](?:25|50|75))?\s*[)\uff09]\s*(\d+(?:\.\d+)?)?"
+)
+TITLE_RE = re.compile(
+    r"(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})"
+)
+STAMP_RE = re.compile(
+    r"(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})"
+)
+STOP_LABELS = {
+    "賽前預測",
+    "賽前想法",
+    "比賽結果",
+    "賽後想法",
+    "AI推薦",
+    "我的推薦",
+    "預測結果",
+}
+
+HEADER_FILL = PatternFill("solid", fgColor="1F4E79")
+HEADER_FONT = Font(name="Microsoft JhengHei", bold=True, color="FFFFFF", size=11)
+BODY_FONT = Font(name="Microsoft JhengHei", size=11)
+THIN = Border(
+    left=Side(style="thin", color="B0B0B0"),
+    right=Side(style="thin", color="B0B0B0"),
+    top=Side(style="thin", color="B0B0B0"),
+    bottom=Side(style="thin", color="B0B0B0"),
+)
+CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%m-%d %H:%M")
+    return str(value).strip()
+
+
+def normalize_quote(value) -> str:
+    text = _text(value)
+    text = text.replace("（", "(").replace("）", ")").replace(" ", "")
+    return text
+
+
+def parse_quote(value):
+    """(4-75)0.95 → 球頭 4、成數 -75、水位 0.95。括號裡的加減是剛好打平時的輸贏，不是再加減分數。"""
+    text = normalize_quote(value)
+    if not text:
+        return None
+    matched = QUOTE_RE.search(text)
+    if not matched:
+        return None
+    points = float(matched.group(1))
+    suffix = matched.group(2) or ""
+    odds = float(matched.group(3)) if matched.group(3) else None
+    return {
+        "raw": text,
+        "points": abs(points),
+        "suffix": suffix,
+        "odds": odds,
+        "spread_key": f"({_fmt_points(abs(points))}{suffix})",
+    }
+
+
+def _fmt_points(points: float) -> str:
+    if abs(points - round(points)) < 1e-9:
+        return str(int(round(points)))
+    return f"{points:.2f}".rstrip("0").rstrip(".")
+
+
+def parse_odds(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = normalize_quote(value)
+    matched = re.search(r"(\d+(?:\.\d+)?)\s*$", text)
+    if not matched:
+        return None
+    return float(matched.group(1))
+
+
+def odds_key(value) -> str:
+    number = parse_odds(value)
+    if number is None:
+        return ""
+    return f"{number:.3f}".rstrip("0").rstrip(".")
+
+
+def settle_spread(quote, favorite_margin) -> str:
+    """讓分方淨勝 favorite_margin 分時，這個讓分是過、倒還是走。"""
+    parsed = parse_quote(quote) if not isinstance(quote, dict) else quote
+    if not parsed or favorite_margin is None:
+        return ""
+    margin = float(favorite_margin)
+    points = float(parsed["points"])
+    suffix = parsed["suffix"]
+    # 盤口寫在讓分方那一欄。+25/+50/+75 在剛好打平或讓分方贏得更多時，結果和 -25 相反。
+    if suffix.startswith("+"):
+        if margin > points + 1e-9:
+            return "倒"
+        return "過"
+    if margin > points + 1e-9:
+        return "過"
+    if margin < points - 1e-9:
+        return "倒"
+    if suffix.startswith("-"):
+        return "倒"
+    if abs(points - round(points)) < 1e-9:
+        return "走"
+    return "倒"
+
+
+def favorite_margin(away_score, home_score, favorite_side: str):
+    if away_score is None or home_score is None or favorite_side not in ("客", "主"):
+        return None
+    if favorite_side == "客":
+        return int(away_score) - int(home_score)
+    return int(home_score) - int(away_score)
+
+
+def moneyline_result(away_score, home_score, favorite_side: str) -> str:
+    margin = favorite_margin(away_score, home_score, favorite_side)
+    if margin is None or margin == 0:
+        return ""
+    return "贏" if margin > 0 else "輸"
+
+
+def breakeven(odds) -> float | None:
+    number = parse_odds(odds)
+    if number is None or number <= 0:
+        return None
+    return 1.0 / (1.0 + number)
+
+
+def format_spread_compare(covers: int, misses: int, odds) -> str:
+    decided = covers + misses
+    if decided <= 0:
+        return "尚無紀錄"
+    rate = covers / decided
+    percent = int(round(rate * 100))
+    line = breakeven(odds)
+    if line is None:
+        verdict = ""
+    elif rate > line + 1e-9:
+        verdict = "，推薦"
+    elif rate < line - 1e-9:
+        verdict = "，不推薦"
+    else:
+        verdict = "，打平"
+    return f"{covers}過/{misses}倒，{percent}%{verdict}"
+
+
+def format_moneyline_compare(a_covers, a_misses, wins, losses) -> str:
+    if a_covers + a_misses + wins + losses <= 0:
+        return "尚無紀錄"
+    return f"A {a_covers}過/{a_misses}倒，獨贏 {wins}贏/{losses}輸"
+
+
+def game_key(start: str, away: str, home: str) -> str:
+    return f"{start}|{away}|{home}"
+
+
+def line_key(row: dict) -> tuple:
+    return (
+        normalize_quote(row.get("讓分A")),
+        normalize_quote(row.get("讓分B")),
+        normalize_quote(row.get("讓分C")),
+        odds_key(row.get("獨贏客")),
+        odds_key(row.get("獨贏主")),
+    )
+
+
+def _header_book(header: str):
+    text = _text(header)
+    if "獨贏" in text:
+        return "ml"
+    if "受讓" in text:
+        return None
+    if "讓分C" in text:
+        return "C"
+    if "讓分B" in text:
+        return "B"
+    if "讓分" in text:
+        return "A"
+    return None
+
+
+def _team_from_header(header: str) -> str:
+    text = _text(header)
+    if not any(token in text for token in ("讓分", "受讓", "獨贏")):
+        return ""
+    for token in ("讓分C", "讓分B", "受讓C", "受讓B", "讓分", "受讓", "獨贏"):
+        text = text.replace(token, "")
+    return text.replace("（主）", "").replace("(主)", "").strip()
+
+
+def _is_title(value) -> bool:
+    text = _text(value)
+    if not text or text.startswith("賽") or text in STOP_LABELS or text == "時間":
+        return False
+    if not TITLE_RE.search(text):
+        return False
+    return "@" in text or "(主)" in text or "（主）" in text or "主" in text
+
+
+def _stamp(value) -> str:
+    if isinstance(value, datetime):
+        return value.strftime("%m-%d %H:%M")
+    text = _text(value)
+    matched = STAMP_RE.search(text)
+    if not matched:
+        return text
+    month, day, hour, minute = matched.groups()
+    return f"{int(month):02d}-{int(day):02d} {int(hour):02d}:{minute}"
+
+
+def _start_stamp(title: str) -> str:
+    matched = TITLE_RE.search(title)
+    if not matched:
+        return ""
+    month, day, hour, minute = matched.groups()
+    return f"{int(month):02d}-{int(day):02d} {int(hour):02d}:{minute}"
+
+
+def _teams_from_block(title: str, headers: dict) -> tuple[str, str, str]:
+    names = []
+    for header in headers.values():
+        name = _team_from_header(header)
+        if name and name not in names:
+            names.append(name)
+    home = ""
+    away = ""
+    text = title.replace("（主）", "(主)")
+    if "(主)" in text:
+        before = text.split("(主)", 1)[0]
+        for name in sorted(names, key=len, reverse=True):
+            if before.endswith(name) or name in before:
+                home = name
+                break
+        for name in names:
+            if name != home:
+                away = name
+                break
+    if (not home or not away) and "@" in title:
+        left, right = title.split("@", 1)
+        away = re.sub(r"^.*?\d{1,2}:\d{2}\s*", "", left).strip() or away
+        home = right.replace("（主）", "").replace("(主)", "").strip() or home
+    favorite = ""
+    for header in headers.values():
+        if _header_book(header) == "A":
+            favorite = _team_from_header(header)
+            break
+    side = ""
+    if favorite and favorite == home:
+        side = "主"
+    elif favorite and favorite == away:
+        side = "客"
+    elif favorite and home and favorite in home:
+        side = "主"
+    elif favorite:
+        side = "客"
+    return away, home, side
+
+
+def _quote_from_row(ws, row, columns) -> dict:
+    found = {"讓分A": "", "讓分B": "", "讓分C": "", "獨贏客": "", "獨贏主": ""}
+    for book, col in columns.get("spread", {}).items():
+        raw = ws.cell(row, col).value
+        if parse_quote(raw):
+            found[{"A": "讓分A", "B": "讓分B", "C": "讓分C"}[book]] = normalize_quote(raw)
+    ml_cols = columns.get("ml") or []
+    # ml_cols: list of (side, col) side 客/主
+    for side, col in ml_cols:
+        raw = ws.cell(row, col).value
+        odds = parse_odds(raw)
+        if odds is None:
+            continue
+        found["獨贏客" if side == "客" else "獨贏主"] = odds_key(odds)
+    return found
+
+
+def _columns_from_header(ws, header_row, away, home) -> dict:
+    spread = {}
+    ml = []
+    last_col = ws.max_column or 1
+    for col in range(1, last_col + 1):
+        header = _text(ws.cell(header_row, col).value)
+        book = _header_book(header)
+        if book in ("A", "B", "C") and book not in spread:
+            spread[book] = col
+        elif book == "ml":
+            team = _team_from_header(header)
+            if team and home and (team == home or team in home or home in team):
+                ml.append(("主", col))
+            else:
+                ml.append(("客", col))
+    return {"spread": spread, "ml": ml}
+
+
+def read_period_games(ws) -> list[dict]:
+    games = []
+    last = ws.max_row or 1
+    row = 1
+    while row <= last:
+        title = _text(ws.cell(row, 1).value)
+        if not _is_title(title):
+            row += 1
+            continue
+        header_row = row + 1
+        headers = {
+            col: ws.cell(header_row, col).value
+            for col in range(1, (ws.max_column or 1) + 1)
+            if _text(ws.cell(header_row, col).value)
+        }
+        away, home, favorite_side = _teams_from_block(title, headers)
+        columns = _columns_from_header(ws, header_row, away, home)
+        quotes = []
+        result = ""
+        cursor = header_row + 1
+        while cursor <= last:
+            marker = _text(ws.cell(cursor, 1).value)
+            if _is_title(marker):
+                break
+            if marker == "比賽結果":
+                result = _text(ws.cell(cursor, 2).value)
+            if marker in STOP_LABELS:
+                cursor += 1
+                continue
+            quote = _quote_from_row(ws, cursor, columns)
+            if quote["讓分A"] or quote["讓分B"] or quote["讓分C"]:
+                quote["時間"] = _stamp(ws.cell(cursor, 1).value)
+                quotes.append(quote)
+            cursor += 1
+        games.append(
+            {
+                "開賽": _start_stamp(title),
+                "客隊": away,
+                "主隊": home,
+                "讓分方": favorite_side,
+                "quotes": quotes,
+                "比賽結果": result,
+                "title": title,
+            }
+        )
+        row = cursor
+    return games
+
+
+def _score_after(name: str, text: str):
+    if not name or not text:
+        return None
+    matched = re.search(re.escape(name) + r"\s*(\d{2,3})(?!\d)", text)
+    if matched:
+        return int(matched.group(1))
+    return None
+
+
+def parse_score(result, away: str, home: str):
+    text = _text(result)
+    if not text:
+        return None, None
+    away_score = _score_after(away, text)
+    home_score = _score_after(home, text)
+    if away_score is not None and home_score is not None:
+        return away_score, home_score
+    matched = re.search(r"客\s*(\d{2,3})\s*[-:：]\s*主\s*(\d{2,3})", text)
+    if matched:
+        return int(matched.group(1)), int(matched.group(2))
+    matched = re.search(r"(\d{2,3})\s*[-:：]\s*(\d{2,3})", text)
+    if matched and away and home:
+        # 比賽結果常見寫法是客分在前。只有在找不到隊名時才用。
+        return None, None
+    return away_score, home_score
+
+
+def read_note_scores(ws) -> dict:
+    scores = {}
+    header_row = None
+    title_col = 1
+    result_col = None
+    for row in range(1, 8):
+        for col in range(1, (ws.max_column or 1) + 1):
+            value = _text(ws.cell(row, col).value)
+            if value in ("場次", "比賽", "標題"):
+                title_col = col
+                header_row = row
+            if value == "比賽結果":
+                result_col = col
+                header_row = row
+        if header_row:
+            break
+    if not header_row or not result_col:
+        return scores
+    for row in range(header_row + 1, (ws.max_row or 1) + 1):
+        title = _text(ws.cell(row, title_col).value)
+        result = ws.cell(row, result_col).value
+        if not title or not _text(result):
+            continue
+        scores[title] = _text(result)
+    return scores
+
+
+def _match_note_score(game, note_scores: dict):
+    away, home = game["客隊"], game["主隊"]
+    start = game["開賽"]
+    for title, result in note_scores.items():
+        if away and away not in title:
+            continue
+        if home and home not in title:
+            continue
+        if start and start[0:5] not in title and start not in title:
+            # 場次可能寫 12-21 或 12-21 05:00
+            day = start[0:5].lstrip("0").replace("-0", "-")
+            if start[0:5] not in title and day not in title:
+                continue
+        parsed = parse_score(result, away, home)
+        if parsed[0] is not None and parsed[1] is not None:
+            return parsed
+    return None, None
+
+
+def _ensure_sheet(wb, name, headers):
+    if name in wb.sheetnames:
+        ws = wb[name]
+    else:
+        ws = wb.create_sheet(name)
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(1, col, header)
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
+        cell.alignment = CENTER
+        cell.border = THIN
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}1"
+    ws.row_dimensions[1].height = 22
+    return ws
+
+
+def _read_archive(ws) -> list[dict]:
+    rows = []
+    headers = [_text(ws.cell(1, col).value) for col in range(1, len(ARCHIVE_HEADERS) + 1)]
+    if headers[:3] != ["開賽", "客隊", "主隊"]:
+        return rows
+    for row in range(2, (ws.max_row or 1) + 1):
+        item = {}
+        empty = True
+        for col, header in enumerate(ARCHIVE_HEADERS, 1):
+            value = ws.cell(row, col).value
+            item[header] = value if value is not None else ""
+            if value not in (None, ""):
+                empty = False
+        if not empty:
+            rows.append(item)
+    return rows
+
+
+def _write_row(ws, row, headers, item):
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(row, col, item.get(header, ""))
+        cell.font = BODY_FONT
+        cell.alignment = CENTER
+        cell.border = THIN
+    ws.row_dimensions[row].height = 20
+
+
+def _settle_row(item):
+    away_score = item.get("客分")
+    home_score = item.get("主分")
+    if away_score in ("", None) or home_score in ("", None):
+        return
+    side = item.get("讓分方")
+    margin = favorite_margin(away_score, home_score, side)
+    item["A結算"] = settle_spread(item.get("讓分A"), margin) if item.get("讓分A") else ""
+    item["B結算"] = settle_spread(item.get("讓分B"), margin) if item.get("讓分B") else ""
+    item["C結算"] = settle_spread(item.get("讓分C"), margin) if item.get("讓分C") else ""
+    item["獨贏"] = moneyline_result(away_score, home_score, side)
+
+
+def accumulate(existing: list[dict], games: list[dict], note_scores: dict) -> list[dict]:
+    index = {}
+    rows = []
+    for item in existing:
+        key = (game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))), line_key(item))
+        index[key] = item
+        rows.append(item)
+
+    for game in games:
+        gkey = game_key(game["開賽"], game["客隊"], game["主隊"])
+        for quote in game["quotes"]:
+            if not quote.get("讓分A"):
+                continue
+            item_key = (gkey, line_key(quote))
+            seen = quote.get("時間") or game["開賽"]
+            if item_key in index:
+                current = index[item_key]
+                current["最後出現"] = seen
+                if not current.get("第一次出現"):
+                    current["第一次出現"] = seen
+                continue
+            item = {
+                "開賽": game["開賽"],
+                "客隊": game["客隊"],
+                "主隊": game["主隊"],
+                "讓分方": game["讓分方"],
+                "第一次出現": seen,
+                "最後出現": seen,
+                "讓分A": quote.get("讓分A", ""),
+                "讓分B": quote.get("讓分B", ""),
+                "讓分C": quote.get("讓分C", ""),
+                "獨贏客": quote.get("獨贏客", ""),
+                "獨贏主": quote.get("獨贏主", ""),
+                "客分": "",
+                "主分": "",
+                "A結算": "",
+                "B結算": "",
+                "C結算": "",
+                "獨贏": "",
+            }
+            index[item_key] = item
+            rows.append(item)
+
+    scores = {}
+    for game in games:
+        parsed = parse_score(game.get("比賽結果"), game["客隊"], game["主隊"])
+        if parsed[0] is None:
+            parsed = _match_note_score(game, note_scores)
+        if parsed[0] is not None:
+            scores[game_key(game["開賽"], game["客隊"], game["主隊"])] = parsed
+    for item in rows:
+        key = game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊")))
+        if key in scores and item.get("客分") in ("", None):
+            item["客分"], item["主分"] = scores[key]
+        # 筆記裡已離開時段觀察的場次，用隊名和日期補比分
+        if item.get("客分") in ("", None):
+            fake = {"開賽": _text(item.get("開賽")), "客隊": _text(item.get("客隊")), "主隊": _text(item.get("主隊"))}
+            parsed = _match_note_score(fake, note_scores)
+            if parsed[0] is not None:
+                item["客分"], item["主分"] = parsed
+        _settle_row(item)
+    return rows
+
+
+def _settled_games(archive, predicate):
+    seen = set()
+    chosen = []
+    for item in archive:
+        if item.get("客分") in ("", None) or item.get("主分") in ("", None):
+            continue
+        if not predicate(item):
+            continue
+        key = game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊")))
+        if key in seen:
+            continue
+        seen.add(key)
+        chosen.append(item)
+    return chosen
+
+
+def compare_game(game, latest, archive) -> dict:
+    current = game_key(game["開賽"], game["客隊"], game["主隊"])
+
+    def not_self(item):
+        return game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))) != current
+
+    b_rows = _settled_games(
+        archive,
+        lambda item: not_self(item)
+        and normalize_quote(item.get("讓分A")) == normalize_quote(latest.get("讓分A"))
+        and normalize_quote(item.get("讓分B")) == normalize_quote(latest.get("讓分B"))
+        and latest.get("讓分B"),
+    )
+    c_rows = _settled_games(
+        archive,
+        lambda item: not_self(item)
+        and normalize_quote(item.get("讓分A")) == normalize_quote(latest.get("讓分A"))
+        and normalize_quote(item.get("讓分C")) == normalize_quote(latest.get("讓分C"))
+        and latest.get("讓分C"),
+    )
+    a_spread = parse_quote(latest.get("讓分A"))
+    ml_rows = _settled_games(
+        archive,
+        lambda item: not_self(item)
+        and parse_quote(item.get("讓分A"))
+        and a_spread
+        and parse_quote(item.get("讓分A"))["spread_key"] == a_spread["spread_key"]
+        and odds_key(item.get("獨贏客")) == odds_key(latest.get("獨贏客"))
+        and odds_key(item.get("獨贏主")) == odds_key(latest.get("獨贏主"))
+        and latest.get("獨贏客")
+        and latest.get("獨贏主"),
+    )
+
+    def count_spread(rows, field):
+        covers = sum(1 for item in rows if item.get(field) == "過")
+        misses = sum(1 for item in rows if item.get(field) == "倒")
+        return covers, misses
+
+    b_covers, b_misses = count_spread(b_rows, "B結算")
+    c_covers, c_misses = count_spread(c_rows, "C結算")
+    a_covers, a_misses = count_spread(ml_rows, "A結算")
+    wins = sum(1 for item in ml_rows if item.get("獨贏") == "贏")
+    losses = sum(1 for item in ml_rows if item.get("獨贏") == "輸")
+    b_odds = parse_quote(latest.get("讓分B"))
+    c_odds = parse_quote(latest.get("讓分C"))
+    return {
+        "開賽": game["開賽"],
+        "客隊": game["客隊"],
+        "主隊": game["主隊"],
+        "讓分方": game["讓分方"],
+        "讓分A": latest.get("讓分A", ""),
+        "讓分B": latest.get("讓分B", ""),
+        "B比對": format_spread_compare(b_covers, b_misses, None if not b_odds else b_odds.get("odds")),
+        "讓分C": latest.get("讓分C", ""),
+        "C比對": format_spread_compare(c_covers, c_misses, None if not c_odds else c_odds.get("odds")),
+        "獨贏客": latest.get("獨贏客", ""),
+        "獨贏主": latest.get("獨贏主", ""),
+        "獨贏比對": format_moneyline_compare(a_covers, a_misses, wins, losses),
+    }
+
+
+def _widths(ws, headers, widths):
+    for col, width in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(ws.max_row or 1, 1)}"
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_view.showGridLines = False
+    ws.oddHeader.left.text = ws.title
+    ws.print_title_rows = "1:1"
+    ws.page_setup.horizontalCentered = True
+    ws.sheet_view.zoomScale = 110
+    ws.page_margins.left = 0.4
+    ws.page_margins.right = 0.4
+    ws.page_margins.top = 0.6
+    ws.page_margins.bottom = 0.5
+
+
+def update_workbook(path: str) -> dict:
+    wb = load_workbook(path)
+    if SHEET_PERIOD not in wb.sheetnames:
+        raise SystemExit(f"找不到「{SHEET_PERIOD}」")
+    games = read_period_games(wb[SHEET_PERIOD])
+    note_scores = read_note_scores(wb[SHEET_NOTES]) if SHEET_NOTES in wb.sheetnames else {}
+    archive_ws = wb[SHEET_ARCHIVE] if SHEET_ARCHIVE in wb.sheetnames else None
+    existing = _read_archive(archive_ws) if archive_ws is not None else []
+    archive = accumulate(existing, games, note_scores)
+
+    archive_ws = _ensure_sheet(wb, SHEET_ARCHIVE, ARCHIVE_HEADERS)
+    if archive_ws.max_row > 1:
+        archive_ws.delete_rows(2, archive_ws.max_row - 1)
+    for offset, item in enumerate(archive, 2):
+        _write_row(archive_ws, offset, ARCHIVE_HEADERS, item)
+    _widths(
+        archive_ws,
+        ARCHIVE_HEADERS,
+        (16, 10, 10, 8, 16, 16, 16, 16, 16, 10, 10, 8, 8, 8, 8, 8, 8),
+    )
+
+    compare_ws = _ensure_sheet(wb, SHEET_COMPARE, COMPARE_HEADERS)
+    if compare_ws.max_row > 1:
+        compare_ws.delete_rows(2, compare_ws.max_row - 1)
+    compare_rows = []
+    for game in games:
+        if not game["quotes"]:
+            continue
+        latest = game["quotes"][-1]
+        compare_rows.append(compare_game(game, latest, archive))
+    compare_rows.sort(key=lambda item: item["開賽"], reverse=True)
+    for offset, item in enumerate(compare_rows, 2):
+        _write_row(compare_ws, offset, COMPARE_HEADERS, item)
+    _widths(
+        compare_ws,
+        COMPARE_HEADERS,
+        (16, 10, 10, 8, 16, 16, 28, 16, 28, 10, 10, 32),
+    )
+
+    # 比對頁放在累積頁前面，打開活頁簿先看到今天的結果。
+    names = wb.sheetnames
+    if names.index(SHEET_COMPARE) > names.index(SHEET_ARCHIVE):
+        wb.move_sheet(SHEET_COMPARE, offset=names.index(SHEET_ARCHIVE) - names.index(SHEET_COMPARE))
+
+    wb.save(path)
+    return {"games": len(compare_rows), "archive": len(archive)}
+
+
+def default_workbook() -> str:
+    env = os.environ.get("JIUJIU_XLSX_FILE")
+    if env:
+        return env
+    candidates = [
+        "/opt/jiujiu-scraper/玖九盤口變化.xlsx",
+        os.path.expanduser("~/OneDrive/MLB26/玖九盤口變化.xlsx"),
+        r"C:\Users\curti\OneDrive\MLB26\玖九盤口變化.xlsx",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[0]
+
+
+def main(argv=None) -> None:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    path = argv[0] if argv else default_workbook()
+    if not os.path.exists(path):
+        raise SystemExit(f"找不到活頁簿：{path}")
+    summary = update_workbook(path)
+    print(f"盤口比對 {summary['games']} 場，盤口累積 {summary['archive']} 列")
+
+
+if __name__ == "__main__":
+    main()

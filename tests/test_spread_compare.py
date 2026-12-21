@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+import os
+import sys
+import tempfile
+import unittest
+
+from openpyxl import Workbook
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from jiujiu_pick.spread_compare import (
+    accumulate,
+    compare_game,
+    format_moneyline_compare,
+    format_spread_compare,
+    parse_quote,
+    read_period_games,
+    settle_spread,
+    update_workbook,
+)
+
+
+def _history_row(start, away, home, quote_a, quote_b, quote_c, ml_away, ml_home, away_score, home_score, side="客"):
+    item = {
+        "開賽": start,
+        "客隊": away,
+        "主隊": home,
+        "讓分方": side,
+        "第一次出現": start,
+        "最後出現": start,
+        "讓分A": quote_a,
+        "讓分B": quote_b,
+        "讓分C": quote_c,
+        "獨贏客": ml_away,
+        "獨贏主": ml_home,
+        "客分": away_score,
+        "主分": home_score,
+        "A結算": "",
+        "B結算": "",
+        "C結算": "",
+        "獨贏": "",
+    }
+    from jiujiu_pick.spread_compare import _settle_row
+
+    _settle_row(item)
+    return item
+
+
+class SpreadCompareTest(unittest.TestCase):
+    def test_quote_keeps_suffix_separate_from_points(self):
+        parsed = parse_quote("(4-75)0.95")
+        self.assertEqual(parsed["points"], 4)
+        self.assertEqual(parsed["suffix"], "-75")
+        self.assertEqual(parsed["odds"], 0.95)
+        self.assertEqual(parsed["spread_key"], "(4-75)")
+
+    def test_exact_four_follows_the_agreed_rule(self):
+        self.assertEqual(settle_spread("(4-25)0.95", 4), "倒")
+        self.assertEqual(settle_spread("(4-50)0.95", 4), "倒")
+        self.assertEqual(settle_spread("(4-75)0.95", 4), "倒")
+        self.assertEqual(settle_spread("(4+25)0.95", 4), "過")
+        self.assertEqual(settle_spread("(4+50)0.95", 4), "過")
+        self.assertEqual(settle_spread("(4+75)0.95", 4), "過")
+        self.assertEqual(settle_spread("(4)0.925", 4), "走")
+        self.assertEqual(settle_spread("(4-75)0.95", 5), "過")
+        self.assertEqual(settle_spread("(4+75)0.95", 5), "倒")
+        self.assertEqual(settle_spread("(4+75)0.95", 3), "過")
+        self.assertEqual(settle_spread("(4)0.925", 3), "倒")
+
+    def test_example_lookups_match_the_discussed_counts(self):
+        archive = [
+            _history_row("12-01 08:00", "馬刺", "雷霆", "(4-75)0.95", "(4)0.925", "(4-50)0.90", "0.584", "1.52", 118, 112),
+            _history_row("12-02 08:00", "馬刺", "雷霆", "(4-75)0.95", "(4)0.925", "(4-50)0.88", "0.584", "1.52", 110, 106),
+            _history_row("12-03 08:00", "馬刺", "雷霆", "(4-75)0.95", "(4)0.925", "(4-50)0.90", "0.620", "1.45", 108, 106),
+            _history_row("12-04 08:00", "馬刺", "雷霆", "(4-75)0.88", "(4)0.925", "(4-50)0.90", "0.584", "1.52", 115, 110),
+            _history_row("12-05 08:00", "馬刺", "雷霆", "(4-75)0.95", "(4)0.95", "(4-50)0.90", "0.584", "1.52", 100, 103),
+            _history_row("12-06 08:00", "馬刺", "雷霆", "(4-50)0.95", "(4)0.925", "(4-50)0.90", "0.584", "1.52", 120, 112),
+        ]
+        game = {"開賽": "12-21 08:00", "客隊": "馬刺", "主隊": "雷霆", "讓分方": "客"}
+        latest = {
+            "讓分A": "(4-75)0.95",
+            "讓分B": "(4)0.925",
+            "讓分C": "(4-50)0.90",
+            "獨贏客": "0.584",
+            "獨贏主": "1.52",
+        }
+        result = compare_game(game, latest, archive)
+        self.assertEqual(result["B比對"], "1過/1倒，50%，不推薦")
+        self.assertEqual(result["C比對"], "1過/2倒，33%，不推薦")
+        self.assertEqual(result["獨贏比對"], "A 2過/2倒，獨贏 3贏/1輸")
+
+    def test_same_game_counts_once(self):
+        first = _history_row("12-01 08:00", "馬刺", "雷霆", "(4-75)0.95", "(4)0.925", "(4-50)0.90", "0.584", "1.52", 118, 112)
+        again = dict(first)
+        again["第一次出現"] = "12-01 06:00"
+        game = {"開賽": "12-21 08:00", "客隊": "湖人", "主隊": "勇士", "讓分方": "客"}
+        latest = {
+            "讓分A": "(4-75)0.95",
+            "讓分B": "(4)0.925",
+            "讓分C": "",
+            "獨贏客": "",
+            "獨贏主": "",
+        }
+        result = compare_game(game, latest, [first, again])
+        self.assertEqual(result["B比對"], "1過/0倒，100%，推薦")
+
+    def test_period_sheet_layout_accumulates_and_settles(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "12-21 05:00太陽灰熊(主)"
+        headers = ["時間", "", "", "灰熊讓分", "太陽受讓", "灰熊讓分B", "太陽受讓B", "灰熊讓分C", "太陽受讓C", "太陽獨贏", "灰熊獨贏"]
+        for col, header in enumerate(headers, 1):
+            ws.cell(2, col, header)
+        ws["A3"] = "12-20 12:01"
+        ws["D3"] = "(4-75)0.95"
+        ws["E3"] = 0.95
+        ws["F3"] = "(4)0.925"
+        ws["G3"] = 0.961
+        ws["H3"] = "(4-50)0.90"
+        ws["J3"] = 0.584
+        ws["K3"] = 1.52
+        ws["A4"] = "12-20 13:01"
+        ws["D4"] = "(4-75)0.95"
+        ws["F4"] = "(4)0.925"
+        ws["H4"] = "(4-50)0.90"
+        ws["J4"] = 0.584
+        ws["K4"] = 1.52
+        ws["A5"] = "比賽結果"
+        ws["B5"] = "（客）太陽110/（主）灰熊118，（主）灰熊贏8分"
+        notes = wb.create_sheet("賽事筆記")
+        notes["A1"] = "場次"
+        notes["B1"] = "比賽結果"
+
+        games = read_period_games(ws)
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0]["客隊"], "太陽")
+        self.assertEqual(games[0]["主隊"], "灰熊")
+        self.assertEqual(games[0]["讓分方"], "主")
+        self.assertEqual(len(games[0]["quotes"]), 2)
+        self.assertEqual(games[0]["quotes"][0]["讓分A"], "(4-75)0.95")
+        self.assertEqual(games[0]["quotes"][0]["讓分B"], "(4)0.925")
+
+        rows = accumulate([], games, {})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["客分"], 110)
+        self.assertEqual(rows[0]["主分"], 118)
+        # 主隊讓分，主隊贏 8 分，(4-75)、(4)、(4-50) 都過，獨贏讓分方贏
+        self.assertEqual(rows[0]["A結算"], "過")
+        self.assertEqual(rows[0]["B結算"], "過")
+        self.assertEqual(rows[0]["C結算"], "過")
+        self.assertEqual(rows[0]["獨贏"], "贏")
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            wb.save(handle.name)
+            summary = update_workbook(handle.name)
+            self.assertEqual(summary["archive"], 1)
+            self.assertEqual(summary["games"], 1)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)
+            self.assertIn("盤口累積", saved.sheetnames)
+            self.assertIn("盤口比對", saved.sheetnames)
+            self.assertEqual(saved["盤口比對"]["G2"].value, "尚無紀錄")
+            self.assertEqual(saved["盤口累積"]["N2"].value, "過")
+        finally:
+            os.unlink(handle.name)
+
+    def test_empty_history_label(self):
+        self.assertEqual(format_spread_compare(0, 0, 0.925), "尚無紀錄")
+        self.assertEqual(format_moneyline_compare(0, 0, 0, 0), "尚無紀錄")
+
+
+if __name__ == "__main__":
+    unittest.main()
