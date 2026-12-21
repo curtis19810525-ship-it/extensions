@@ -697,10 +697,9 @@ def _widths(ws, headers, widths):
     ws.page_margins.bottom = 0.5
 
 
-def update_workbook(path: str) -> dict:
-    wb = load_workbook(path)
+def update_wb(wb) -> dict:
     if SHEET_PERIOD not in wb.sheetnames:
-        raise SystemExit(f"找不到「{SHEET_PERIOD}」")
+        raise RuntimeError(f"找不到「{SHEET_PERIOD}」")
     games = read_period_games(wb[SHEET_PERIOD])
     note_scores = read_note_scores(wb[SHEET_NOTES]) if SHEET_NOTES in wb.sheetnames else {}
     archive_ws = wb[SHEET_ARCHIVE] if SHEET_ARCHIVE in wb.sheetnames else None
@@ -741,8 +740,14 @@ def update_workbook(path: str) -> dict:
     if names.index(SHEET_COMPARE) > names.index(SHEET_ARCHIVE):
         wb.move_sheet(SHEET_COMPARE, offset=names.index(SHEET_ARCHIVE) - names.index(SHEET_COMPARE))
 
-    wb.save(path)
     return {"games": len(compare_rows), "archive": len(archive)}
+
+
+def update_workbook(path: str) -> dict:
+    wb = load_workbook(path)
+    summary = update_wb(wb)
+    wb.save(path)
+    return summary
 
 
 def default_workbook() -> str:

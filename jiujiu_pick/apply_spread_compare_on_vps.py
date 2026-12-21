@@ -1,53 +1,61 @@
 # -*- coding: utf-8 -*-
-"""把盤口累積、盤口比對放到 VPS。抓盤存檔後再跑這支，就會更新兩個分頁。"""
+"""讓每次 NBA 抓盤在上傳前自動更新盤口累積與盤口比對。"""
 
 from __future__ import annotations
 
 import shutil
-import subprocess
-import sys
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path("/opt/jiujiu-scraper")
-RUNNER = '''# -*- coding: utf-8 -*-
-"""抓盤之後更新盤口累積與盤口比對。"""
-import sys
-from pathlib import Path
-
-import spread_compare
-
-path = sys.argv[1] if len(sys.argv) > 1 else ""
-if not path:
-    for candidate in (
-        Path("/opt/jiujiu-scraper/玖九盤口變化.xlsx"),
-        Path("/opt/jiujiu-scraper/data/玖九盤口變化.xlsx"),
-    ):
-        if candidate.exists():
-            path = str(candidate)
-            break
-if not path:
-    raise SystemExit("找不到玖九盤口變化.xlsx")
-summary = spread_compare.update_workbook(path)
-print(f"盤口比對 {summary['games']} 場，盤口累積 {summary['archive']} 列")
+MARKER = "spread_compare_hook"
+ANCHOR = '        print("4/4 上傳 OneDrive（檔案開著則停止）...")'
+HOOK = '''        try:
+            import spread_compare
+            spread_summary = spread_compare.update_wb(wb)
+            print(
+                f"     盤口比對 {spread_summary['games']} 場，"
+                f"盤口累積 {spread_summary['archive']} 列"
+            )
+        except Exception as exc:
+            print(f"     盤口比對未更新：{exc}")
+        # spread_compare_hook
 '''
 
 
+def patch_fetch(text: str) -> str:
+    if MARKER in text:
+        return text
+    if ANCHOR not in text:
+        raise SystemExit("run_fetch_nba.py 找不到上傳前的位置，沒有改檔")
+    if text.count(ANCHOR) != 1:
+        raise SystemExit("run_fetch_nba.py 的上傳位置不只一處，沒有改檔")
+    return text.replace(ANCHOR, HOOK + ANCHOR, 1)
+
+
 def main() -> None:
-    source = Path(__file__).with_name("spread_compare.py")
+    source = Path(__file__).resolve().parent / "spread_compare.py"
     if not source.exists():
-        raise SystemExit(f"找不到 {source}")
-    if not ROOT.exists():
-        raise SystemExit(f"找不到 {ROOT}")
+        source = ROOT / "spread_compare.py"
     target = ROOT / "spread_compare.py"
-    runner = ROOT / "run_spread_compare.py"
-    shutil.copy2(source, target)
-    runner.write_text(RUNNER, encoding="utf-8")
-    py = ROOT / "venv" / "bin" / "python"
-    if not py.exists():
-        py = Path(sys.executable)
-    subprocess.check_call([str(py), "-m", "py_compile", str(target), str(runner)])
-    print(f"已放上 {target}")
-    print(f"抓盤存檔後執行：{py} {runner}")
+    fetch = ROOT / "run_fetch_nba.py"
+    if not fetch.exists():
+        raise SystemExit(f"找不到 {fetch}")
+    if source.resolve() != target.resolve():
+        shutil.copy2(source, target)
+    text = fetch.read_text(encoding="utf-8")
+    updated = patch_fetch(text)
+    if updated != text:
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        backup = fetch.with_name(f"run_fetch_nba.py.bak-spread-{stamp}")
+        shutil.copy2(fetch, backup)
+        fetch.write_text(updated, encoding="utf-8")
+        print(f"已接上自動更新，備份 {backup.name}")
+    else:
+        print("抓盤已經會自動更新盤口比對")
+    compile(target.read_text(encoding="utf-8"), str(target), "exec")
+    compile(fetch.read_text(encoding="utf-8"), str(fetch), "exec")
+    print("下次抓盤就會一起更新盤口累積和盤口比對")
 
 
 if __name__ == "__main__":
