@@ -158,6 +158,9 @@ class SpreadCompareTest(unittest.TestCase):
             summary = update_workbook(handle.name)
             self.assertEqual(summary["archive"], 1)
             self.assertEqual(summary["games"], 1)
+            # 活頁簿存檔再打開後，重算不能因為列印設定中斷。
+            again = update_workbook(handle.name)
+            self.assertEqual(again["games"], 1)
             from openpyxl import load_workbook
 
             saved = load_workbook(handle.name)

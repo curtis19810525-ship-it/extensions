@@ -680,21 +680,10 @@ def _widths(ws, headers, widths):
     for col, width in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(col)].width = width
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(ws.max_row or 1, 1)}"
-    ws.page_setup.orientation = "landscape"
-    ws.page_setup.fitToPage = True
-    ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 0
-    ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.sheet_view.showGridLines = False
-    ws.oddHeader.left.text = ws.title
-    ws.print_title_rows = "1:1"
-    ws.page_setup.horizontalCentered = True
     ws.sheet_view.zoomScale = 110
-    ws.page_margins.left = 0.4
-    ws.page_margins.right = 0.4
-    ws.page_margins.top = 0.6
-    ws.page_margins.bottom = 0.5
+    ws.freeze_panes = "A2"
+    ws.print_title_rows = "1:1"
 
 
 def update_wb(wb) -> dict:
