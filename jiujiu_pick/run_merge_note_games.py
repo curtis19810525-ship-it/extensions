@@ -10,15 +10,33 @@ from pathlib import Path
 
 ROOT = Path("/opt/jiujiu-scraper")
 REMOTE = "NBA26-27/玖九盤口變化.xlsx"
-VENV_PYTHON = ROOT / "venv" / "bin" / "python"
+
+
+def _python_candidates():
+    found = []
+    for path in (
+        ROOT / "venv" / "bin" / "python",
+        ROOT / "venv" / "bin" / "python3",
+        ROOT / ".venv" / "bin" / "python",
+        ROOT / ".venv" / "bin" / "python3",
+    ):
+        if path.exists():
+            found.append(path)
+    return found
 
 
 def _reexec_venv() -> None:
-    if not VENV_PYTHON.exists():
-        return
-    if Path(sys.executable).resolve() == VENV_PYTHON.resolve():
-        return
-    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), *sys.argv])
+    current = Path(sys.executable).resolve()
+    for candidate in _python_candidates():
+        if candidate.resolve() == current:
+            return
+        os.execv(str(candidate), [str(candidate), *sys.argv])
+    try:
+        import openpyxl  # noqa: F401
+    except ImportError:
+        raise SystemExit(
+            "這個 Python 沒有 openpyxl。請改用 /opt/jiujiu-scraper/venv/bin/python 再跑一次。"
+        )
 
 
 def _load_env(path: Path) -> None:
