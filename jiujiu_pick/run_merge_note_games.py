@@ -66,6 +66,8 @@ def main() -> None:
         raise SystemExit("找不到賽事筆記")
     removed = nba_pick.dedupe_note_archive(wb["賽事筆記"])
     nba_pick.order_note_archive(wb["賽事筆記"])
+    nba_pick.repair_note_lines(wb["賽事筆記"])
+    nba_pick.fit_note_archive(wb["賽事筆記"])
     out = BytesIO()
     wb.save(out)
     assert_cloud_file_not_open(REMOTE, token)

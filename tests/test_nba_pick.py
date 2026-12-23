@@ -1307,6 +1307,46 @@ class NoteDedupeTest(unittest.TestCase):
         thought = next(col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "賽前想法")
         self.assertEqual(archive.cell(2, thought).value, "湖人主場")
 
+    def test_dedupe_redraws_day_lines_and_diary_merges(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "每日心得"
+        ws["C1"] = "賽前想法"
+        rows = [
+            (2, "12-24 08:00\n黃蜂@\n魔術（主）", "12-24 心得"),
+            (3, "12-24 08:10\n黃蜂@\n魔術（主）", None),
+            (4, "12-24 11:10\n丹佛金塊@\n湖人（主）", None),
+            (5, "12-23 08:10\n暴龍@\n巫師（主）", "12-23 心得"),
+            (6, "12-23 11:30\n獨行俠@\n金州勇士（主）", None),
+        ]
+        for row, title, diary in rows:
+            ws.cell(row, 1, title)
+            ws.cell(row, 2, diary)
+        ws.merge_cells("B2:B3")
+        for col in range(1, 4):
+            ws.cell(3, col).border = Border(bottom=Side(style="thick", color="000000"))
+            ws.cell(5, col).border = Border(bottom=Side(style="thick", color="000000"))
+
+        pick.dedupe_note_archive(ws)
+        pick.order_note_archive(ws)
+        pick.repair_note_lines(ws)
+
+        titles = [ws.cell(row, 1).value for row in range(2, (ws.max_row or 1) + 1) if ws.cell(row, 1).value]
+        self.assertEqual(len(titles), 4)
+        self.assertEqual(ws["A2"].value, "12-24 08:10\n黃蜂@\n魔術（主）")
+        self.assertEqual(ws["A3"].value, "12-24 11:10\n丹佛金塊@\n湖人（主）")
+        self.assertNotEqual(ws["A2"].border.bottom.style, "thick")
+        self.assertEqual(ws["A3"].border.bottom.style, "thick")
+        self.assertEqual(ws["B3"].border.bottom.style, "thick")
+        self.assertNotEqual(ws["A4"].border.bottom.style, "thick")
+        self.assertEqual(ws["A5"].border.bottom.style, "thick")
+        self.assertIn("B2:B3", {str(item) for item in ws.merged_cells.ranges})
+        self.assertIn("B4:B5", {str(item) for item in ws.merged_cells.ranges})
+        self.assertEqual(ws["B2"].value, "12-24 心得")
+        self.assertEqual(ws["B4"].value, "12-23 心得")
+
 
 if __name__ == "__main__":
     unittest.main()

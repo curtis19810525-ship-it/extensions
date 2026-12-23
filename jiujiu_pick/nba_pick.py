@@ -910,6 +910,43 @@ def merge_daily_diary(ws, dated, diary_col, saved=None):
             ws.row_dimensions[last].height = (ws.row_dimensions[last].height or 18) + (needed - total)
 
 
+def repair_note_lines(ws, diary=None):
+    """刪列或排序後，把每天的粗底線和每日心得合併畫回正確位置。"""
+    diary = _merge_saved_diary(diary, capture_diary(ws))
+    release_diary_merges(ws)
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return
+    last_col = 1
+    for col in range(1, (ws.max_column or 1) + 1):
+        if ws.cell(header_row, col).value not in (None, ""):
+            last_col = col
+    dated = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        day = _row_date(title) if title else None
+        if day is not None:
+            dated.append((row, day))
+    boundaries = set()
+    for index, (row, day) in enumerate(dated):
+        nxt = dated[index + 1][1] if index + 1 < len(dated) else None
+        if day != nxt:
+            boundaries.add(row)
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title:
+            continue
+        side = THICK_BOTTOM if row in boundaries else None
+        for col in range(1, last_col + 1):
+            cell = ws.cell(row, col)
+            current = cell.border.bottom.style if cell.border.bottom is not None else None
+            if side is None and current != "thick":
+                continue
+            _with_bottom(cell, side if side is not None else Side())
+    _header_row, diary_col = _diary_column(ws)
+    merge_daily_diary(ws, dated, diary_col, diary)
+
+
 def fit_note_archive(ws, diary=None):
     """賽前想法、比賽結果依文字換行並調整列高，每天最後一列畫粗底線。"""
     diary = _merge_saved_diary(diary, capture_diary(ws))
@@ -2514,6 +2551,7 @@ def present_newest_first(wb, diary=None):
         order_note_archive(wb["賽事筆記"])
         fill_archive_verdicts(wb["賽事筆記"])
         restore_diary(wb["賽事筆記"], diary)
+        repair_note_lines(wb["賽事筆記"], diary)
 
 
 def archive_picks(wb, game_notes, diary=None):
