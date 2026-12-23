@@ -3,18 +3,49 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from io import BytesIO
 from pathlib import Path
 
 ROOT = Path("/opt/jiujiu-scraper")
 REMOTE = "NBA26-27/玖九盤口變化.xlsx"
+VENV_PYTHON = ROOT / "venv" / "bin" / "python"
+
+
+def _reexec_venv() -> None:
+    if not VENV_PYTHON.exists():
+        return
+    if Path(sys.executable).resolve() == VENV_PYTHON.resolve():
+        return
+    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), *sys.argv])
+
+
+def _load_env(path: Path) -> None:
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        load_dotenv = None
+    if load_dotenv is not None:
+        load_dotenv(path)
+        return
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip("'").strip('"')
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
 def main() -> None:
+    _reexec_venv()
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from dotenv import load_dotenv
     from openpyxl import load_workbook
     from onedrive_client import (
         assert_cloud_file_not_open,
@@ -24,7 +55,7 @@ def main() -> None:
     )
     import nba_pick
 
-    load_dotenv(ROOT / ".env")
+    _load_env(ROOT / ".env")
     token = get_access_token()
     assert_cloud_file_not_open(REMOTE, token)
     raw = download_bytes(REMOTE, token)
