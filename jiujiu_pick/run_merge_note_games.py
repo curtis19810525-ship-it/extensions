@@ -1,0 +1,47 @@
+# -*- coding: utf-8 -*-
+"""下載玖九盤口變化，合併賽事筆記裡同一天的重複場次，再傳回去。"""
+
+from __future__ import annotations
+
+import sys
+from io import BytesIO
+from pathlib import Path
+
+ROOT = Path("/opt/jiujiu-scraper")
+REMOTE = "NBA26-27/玖九盤口變化.xlsx"
+
+
+def main() -> None:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from dotenv import load_dotenv
+    from openpyxl import load_workbook
+    from onedrive_client import (
+        assert_cloud_file_not_open,
+        download_bytes,
+        get_access_token,
+        upload_bytes_or_stop,
+    )
+    import nba_pick
+
+    load_dotenv(ROOT / ".env")
+    token = get_access_token()
+    assert_cloud_file_not_open(REMOTE, token)
+    raw = download_bytes(REMOTE, token)
+    if not raw:
+        raise SystemExit(f"OneDrive 找不到 {REMOTE}")
+    wb = load_workbook(BytesIO(raw))
+    if "賽事筆記" not in wb.sheetnames:
+        raise SystemExit("找不到賽事筆記")
+    removed = nba_pick.dedupe_note_archive(wb["賽事筆記"])
+    nba_pick.order_note_archive(wb["賽事筆記"])
+    out = BytesIO()
+    wb.save(out)
+    assert_cloud_file_not_open(REMOTE, token)
+    upload_bytes_or_stop(REMOTE, token, out.getvalue())
+    print(f"已寫回 {REMOTE}")
+    print(f"合併刪除 {removed} 列")
+
+
+if __name__ == "__main__":
+    main()

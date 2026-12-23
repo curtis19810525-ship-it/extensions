@@ -1206,5 +1206,107 @@ class InstallTests(unittest.TestCase):
                 sys.modules.pop("nba_pick", None)
 
 
+class NoteDedupeTest(unittest.TestCase):
+    def _sheet(self, rows):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "每日心得"
+        ws["C1"] = "賽前想法"
+        for index, (title, note) in enumerate(rows, 2):
+            ws.cell(index, 1, title)
+            ws.cell(index, 3, note)
+        return ws
+
+    def test_same_day_same_teams_keep_newer_time_and_note(self):
+        ws = self._sheet([
+            ("12-24 08:30\n火箭@\n76人（主）", "先看讓分"),
+            ("12-24 08:40\n火箭@\n76人（主）", None),
+            ("12-24 08:10\n騎士@\n巫師（主）", "第一列"),
+            ("12-24 08:10\n騎士@\n巫師（主）", "第一列比較完整的想法"),
+            ("12-24 08:30\n公牛@\n熱火（主）", None),
+        ])
+        removed = pick.dedupe_note_archive(ws)
+        self.assertEqual(removed, 2)
+        titles = [ws.cell(row, 1).value for row in range(2, (ws.max_row or 1) + 1)]
+        notes = [ws.cell(row, 3).value for row in range(2, (ws.max_row or 1) + 1)]
+        self.assertEqual(len(titles), 3)
+        self.assertTrue(any(title and title.startswith("12-24 08:40") and "火箭" in title for title in titles))
+        self.assertIn("先看讓分", notes)
+        self.assertIn("第一列比較完整的想法", notes)
+        self.assertFalse(any(title and "08:30" in title and "火箭" in title for title in titles))
+
+    def test_longer_note_wins_when_both_rows_have_text(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "賽後想法"
+        ws["A2"] = "12-24 08:00\n黃蜂@\n魔術（主）"
+        ws["B2"] = "短"
+        ws["C2"] = "賽後想法寫得很完整，所以這一列內容比較多"
+        ws["A3"] = "12-24 08:10\n黃蜂@\n魔術（主）"
+        ws["B3"] = "這是比較完整的賽前想法"
+        pick.dedupe_note_archive(ws)
+        titles = [ws.cell(row, 1).value for row in range(2, (ws.max_row or 1) + 1) if ws.cell(row, 1).value]
+        self.assertEqual(len(titles), 1)
+        self.assertTrue(str(titles[0]).startswith("12-24 08:10"))
+        self.assertEqual(ws["B2"].value, "這是比較完整的賽前想法")
+        self.assertEqual(ws["C2"].value, "賽後想法寫得很完整，所以這一列內容比較多")
+
+    def test_same_teams_on_another_day_stay_separate(self):
+        ws = self._sheet([
+            ("12-24 08:00\n黃蜂@\n魔術（主）", "第一天"),
+            ("12-25 08:00\n黃蜂@\n魔術（主）", "第二天"),
+        ])
+        removed = pick.dedupe_note_archive(ws)
+        self.assertEqual(removed, 0)
+        titles = [ws.cell(row, 1).value for row in range(2, (ws.max_row or 1) + 1) if ws.cell(row, 1).value]
+        self.assertEqual(len(titles), 2)
+
+    def test_changed_kickoff_updates_the_existing_row(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "賽事筆記"
+        ws["A1"] = "場次"
+        ws["B1"] = "賽前想法"
+        ws["C1"] = "賽前預測"
+        ws["A2"] = "12-24 08:30\n火箭@\n76人（主）"
+        ws["B2"] = "先看讓分"
+        pick.archive_picks(wb, {
+            "12-24 08:40 休士頓火箭 @ 費城76人(主)": {"我的推薦": "火箭讓2分"},
+        })
+        titles = [ws.cell(row, 1).value for row in range(2, (ws.max_row or 1) + 1) if ws.cell(row, 1).value]
+        self.assertEqual(len(titles), 1)
+        self.assertEqual(titles[0], "12-24 08:40\n火箭@\n76人（主）")
+        thought = next(col for col in range(1, ws.max_column + 1) if ws.cell(1, col).value == "賽前想法")
+        self.assertEqual(ws.cell(2, thought).value, "先看讓分")
+
+    def test_period_sheet_newer_time_replaces_archive_time(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-24 11:10 丹佛金塊 @ 洛杉磯湖人(主)"
+        period["A2"] = "賽前想法"
+        period["B2"] = "湖人主場"
+        archive = wb.create_sheet("賽事筆記")
+        archive["A1"] = "場次"
+        archive["B1"] = "賽前想法"
+        archive["A2"] = "12-24 11:00\n金塊@\n湖人（主）"
+        archive["B2"] = "舊時間那列"
+        pick.present_newest_first(wb)
+        titles = [
+            archive.cell(row, 1).value
+            for row in range(2, (archive.max_row or 1) + 1)
+            if archive.cell(row, 1).value
+        ]
+        self.assertEqual(len(titles), 1)
+        self.assertEqual(titles[0], "12-24 11:10\n丹佛金塊@\n湖人（主）")
+        thought = next(col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "賽前想法")
+        self.assertEqual(archive.cell(2, thought).value, "湖人主場")
+
+
 if __name__ == "__main__":
     unittest.main()
