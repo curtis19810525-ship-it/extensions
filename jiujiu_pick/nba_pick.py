@@ -910,6 +910,43 @@ def merge_daily_diary(ws, dated, diary_col, saved=None):
             ws.row_dimensions[last].height = (ws.row_dimensions[last].height or 18) + (needed - total)
 
 
+def repair_note_lines(ws, diary=None):
+    """刪列或排序後，把每天的粗底線和每日心得合併畫回正確位置。"""
+    diary = _merge_saved_diary(diary, capture_diary(ws))
+    release_diary_merges(ws)
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return
+    last_col = 1
+    for col in range(1, (ws.max_column or 1) + 1):
+        if ws.cell(header_row, col).value not in (None, ""):
+            last_col = col
+    dated = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        day = _row_date(title) if title else None
+        if day is not None:
+            dated.append((row, day))
+    boundaries = set()
+    for index, (row, day) in enumerate(dated):
+        nxt = dated[index + 1][1] if index + 1 < len(dated) else None
+        if day != nxt:
+            boundaries.add(row)
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title:
+            continue
+        side = THICK_BOTTOM if row in boundaries else None
+        for col in range(1, last_col + 1):
+            cell = ws.cell(row, col)
+            current = cell.border.bottom.style if cell.border.bottom is not None else None
+            if side is None and current != "thick":
+                continue
+            _with_bottom(cell, side if side is not None else Side())
+    _header_row, diary_col = _diary_column(ws)
+    merge_daily_diary(ws, dated, diary_col, diary)
+
+
 def fit_note_archive(ws, diary=None):
     """賽前想法、比賽結果依文字換行並調整列高，每天最後一列畫粗底線。"""
     diary = _merge_saved_diary(diary, capture_diary(ws))
@@ -2073,6 +2110,7 @@ def _period_games(ws):
             current = {
                 "key": _title_key(text),
                 "teams": teams_from_title(text),
+                "title": text,
                 "notes": {},
                 "picks": set(),
             }
@@ -2107,7 +2145,8 @@ def _same_game(left_key, left_teams, right_key, right_teams):
     right_home, right_away = right_teams
     if not (same_team(left_home, right_home) and same_team(left_away, right_away)):
         return False
-    if left_key and right_key and left_key != right_key:
+    # 同一天、同一組對戰就是同一場。開賽時間改了仍算同一場。
+    if left_key and right_key and left_key[:3] != right_key[:3]:
         return False
     return True
 
@@ -2192,6 +2231,8 @@ def sync_archive_notes(period, archive):
         for item in hits:
             if item["key"] == game["key"]:
                 return item
+        if hits:
+            return max(hits, key=lambda item: item["key"] or ())
         return None
 
     plan = {item["row"]: {} for item in rows}
@@ -2200,6 +2241,12 @@ def sync_archive_notes(period, archive):
         target = find_row(game)
         if target is None:
             continue
+        current_title = str(archive.cell(target["row"], title_col).value or "")
+        incoming = str(game.get("title") or "")
+        if incoming and _newer_title(current_title, incoming) != current_title:
+            shown = format_archive_title(incoming)
+            archive.cell(target["row"], title_col, shown or incoming)
+            target["key"] = _title_key(shown or incoming)
         target["picks"].update(game.get("picks") or set())
         for label, text in game["notes"].items():
             if label not in columns or not text:
@@ -2249,8 +2296,16 @@ def sync_archive_notes(period, archive):
                 _assign(archive.cell(item["row"], col), None)
 
 
+def _newer_title(left, right) -> str:
+    left_key = _title_key(left)
+    right_key = _title_key(right)
+    if left_key and right_key and right_key > left_key:
+        return right
+    return left or right
+
+
 def dedupe_note_archive(ws):
-    """三行場次和原本的一整行標題是同一場。留下內容較多的那一列，其餘刪除。"""
+    """同一天、同一組對戰只留一列。時間改了就改成比較新的開賽時間。"""
     diary = capture_diary(ws)
     release_diary_merges(ws)
     header_row, title_col = _archive_layout(ws)
@@ -2288,7 +2343,9 @@ def dedupe_note_archive(ws):
         if len(group) < 2:
             continue
         keeper = max(group, key=lambda row: (richness(row), -row))
+        newest = str(ws.cell(keeper, title_col).value or "")
         for row in group:
+            newest = _newer_title(newest, str(ws.cell(row, title_col).value or ""))
             if row == keeper:
                 continue
             for col in range(1, last_col + 1):
@@ -2296,9 +2353,16 @@ def dedupe_note_archive(ws):
                     continue
                 dest = ws.cell(keeper, col)
                 source = ws.cell(row, col).value
-                if dest.value in (None, "") and source not in (None, ""):
+                if source in (None, ""):
+                    continue
+                if dest.value in (None, ""):
+                    dest.value = source
+                    continue
+                if len(str(source).strip()) > len(str(dest.value).strip()):
                     dest.value = source
             remove.append(row)
+        shown = format_archive_title(newest)
+        ws.cell(keeper, title_col, shown or newest)
     for row in sorted(remove, reverse=True):
         ws.delete_rows(row)
     restore_diary(ws, diary)
@@ -2483,9 +2547,11 @@ def present_newest_first(wb, diary=None):
     if "時段觀察" in names and "賽事筆記" in names:
         sync_archive_notes(wb["時段觀察"], wb["賽事筆記"])
     if "賽事筆記" in names:
+        dedupe_note_archive(wb["賽事筆記"])
         order_note_archive(wb["賽事筆記"])
         fill_archive_verdicts(wb["賽事筆記"])
         restore_diary(wb["賽事筆記"], diary)
+        repair_note_lines(wb["賽事筆記"], diary)
 
 
 def archive_picks(wb, game_notes, diary=None):
@@ -2530,6 +2596,11 @@ def archive_picks(wb, game_notes, diary=None):
             shown = format_archive_title(title_text)
             ws.cell(target, title_col, shown)
             rows[shown] = target
+        else:
+            current_title = str(ws.cell(target, title_col).value or "")
+            if _newer_title(current_title, title_text) != current_title:
+                shown = format_archive_title(title_text)
+                ws.cell(target, title_col, shown or title_text)
         for key, col in columns.items():
             ws.cell(target, col, stored[key] or None)
     present_newest_first(wb, diary)
