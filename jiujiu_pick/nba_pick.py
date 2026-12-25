@@ -2286,8 +2286,108 @@ def _refresh_block_rows(ws, title):
     return None
 
 
+def _period_last_col(ws):
+    last = 1
+    for merged in ws.merged_cells.ranges:
+        last = max(last, merged.max_col)
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row or 1, max_col=max(ws.max_column or 1, 1)):
+        for cell in row:
+            if cell.value not in (None, ""):
+                last = max(last, cell.column)
+    return last
+
+
+def _shift_row_left(ws, row, last_col):
+    for col in range(2, last_col + 1):
+        source = ws.cell(row, col + 1)
+        target = ws.cell(row, col)
+        target.value = source.value
+        target.font = copy(source.font)
+        target.fill = copy(source.fill)
+        target.border = copy(source.border)
+        target.alignment = copy(source.alignment)
+        target.number_format = source.number_format
+    tail = ws.cell(row, last_col + 1)
+    tail.value = None
+
+
+def _looks_like_money(value) -> bool:
+    text = str(value or "")
+    return "%" in text and "人" in text
+
+
+def repair_period_layout(ws):
+    """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。"""
+    last_col = _period_last_col(ws)
+    blocks = _iter_game_blocks(ws)
+    owned = {row for block in blocks for row in block}
+    for merged in list(ws.merged_cells.ranges):
+        if merged.min_row not in owned and merged.max_row not in owned:
+            continue
+        for row in range(merged.min_row, merged.max_row + 1):
+            for col in range(merged.min_col, merged.max_col + 1):
+                ws.cell(row, col)
+        ws.unmerge_cells(str(merged))
+    for block in blocks:
+        title_row = block[0]
+        title_cell = ws.cell(title_row, 1)
+        if not str(title_cell.value or "").strip():
+            for col in range(2, last_col + 1):
+                if str(ws.cell(title_row, col).value or "").strip():
+                    title_cell.value = ws.cell(title_row, col).value
+                    break
+        fill = copy(title_cell.fill)
+        font = copy(title_cell.font)
+        for col in range(1, last_col + 1):
+            cell = ws.cell(title_row, col)
+            if col > 1 and cell.value not in (None, ""):
+                cell.value = None
+            cell.fill = copy(fill)
+            cell.font = copy(font)
+        ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=last_col)
+        ws.row_dimensions[title_row].height = 28
+        header = None
+        for row in block[1:]:
+            if str(ws.cell(row, 1).value or "").strip() == "時間":
+                header = row
+                break
+        header_home = str(ws.cell(header, 2).value or "") if header else ""
+        header_away = str(ws.cell(header, 3).value or "") if header else ""
+        header_slid = bool(header) and not header_home.strip() and ("（主）" in header_away or "(主)" in header_away)
+        for row in block[1:]:
+            label = str(ws.cell(row, 1).value or "").strip()
+            if label in NOTE_LABELS:
+                body = ws.cell(row, 2)
+                if body.value in (None, ""):
+                    for col in range(3, last_col + 1):
+                        if ws.cell(row, col).value not in (None, ""):
+                            body.value = ws.cell(row, col).value
+                            ws.cell(row, col).value = None
+                            break
+                ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=last_col)
+                ws.row_dimensions[row].height = max(36, _needed_height(ws.cell(row, 2), 48))
+                continue
+            if header_slid and row >= header:
+                _shift_row_left(ws, row, last_col)
+            elif (
+                header
+                and row > header
+                and _quote_key(ws.cell(row, 1).value, None)
+                and ws.cell(row, 2).value in (None, "")
+                and _looks_like_money(ws.cell(row, 3).value)
+            ):
+                _shift_row_left(ws, row, last_col)
+            if label == "時間" or label == PICK_LABEL:
+                ws.row_dimensions[row].height = 22
+            elif _quote_key(ws.cell(row, 1).value, None):
+                ws.row_dimensions[row].height = 20
+            elif label == "" and any(ws.cell(row, col).value not in (None, "") for col in range(2, last_col + 1)):
+                ws.row_dimensions[row].height = 24
+
+
 def order_period_sheet(ws):
     merge_period_games(ws)
+    repair_period_layout(ws)
     rehome_period_notes(ws)
     last = ws.max_row or 1
     blocks = []
@@ -2336,6 +2436,7 @@ def order_period_sheet(ws):
     for rows in kept_blocks:
         ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
     _permute_rows(ws, ordered)
+    repair_period_layout(ws)
 
 
 def _score_fits(text, home, away):

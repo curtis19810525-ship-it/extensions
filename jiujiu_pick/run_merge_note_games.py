@@ -86,6 +86,7 @@ def main() -> None:
         raise SystemExit("找不到時段觀察")
     merged_games = nba_pick.merge_period_games(wb["時段觀察"])
     nba_pick.order_period_sheet(wb["時段觀察"])
+    nba_pick.repair_period_layout(wb["時段觀察"])
     removed = nba_pick.dedupe_note_archive(wb["賽事筆記"])
     nba_pick.order_note_archive(wb["賽事筆記"])
     nba_pick.repair_note_lines(wb["賽事筆記"])

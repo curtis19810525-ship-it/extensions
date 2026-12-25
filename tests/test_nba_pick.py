@@ -1415,6 +1415,86 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(note, "這是比較完整的賽前想法")
         self.assertEqual(pick_text, "馬刺受讓4分")
 
+    def test_period_sheet_restores_title_merges_and_slid_columns(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-26 01:00 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period.merge_cells("A1:H1")
+        period["A2"] = "時間"
+        period["B2"] = "尼克（主）"
+        period["C2"] = "馬刺"
+        period["A3"] = "12-24 13:01"
+        period["B3"] = "37% 21人"
+        period["A4"] = "賽前預測"
+        period["A5"] = "賽前想法"
+        period["B5"] = "短"
+        period.merge_cells("B5:H5")
+        period["A6"] = "比賽結果"
+        period.merge_cells("B6:H6")
+        period["A7"] = "賽後想法"
+        period.merge_cells("B7:H7")
+        period["A9"] = "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period.merge_cells("A9:H9")
+        period["A10"] = "時間"
+        period["B10"] = "尼克（主）"
+        period["C10"] = "馬刺"
+        period["A11"] = "12-24 12:01"
+        period["B11"] = "43% 21人"
+        period["A12"] = "賽前預測"
+        period["A13"] = "賽前想法"
+        period["B13"] = "這是比較完整的賽前想法"
+        period.merge_cells("B13:H13")
+        period["A14"] = "比賽結果"
+        period.merge_cells("B14:H14")
+        period["A15"] = "賽後想法"
+        period.merge_cells("B15:H15")
+        period["A17"] = "12-24 08:10 克里夫蘭騎士 @ 華盛頓巫師(主)"
+        period.merge_cells("A17:H17")
+        period["A18"] = "時間"
+        period["C18"] = "巫師（主）"
+        period["D18"] = "騎士"
+        period["A19"] = "12-24 02:01"
+        period["C19"] = "61% 386人"
+        period["A20"] = "賽前預測"
+        period["A21"] = "賽前想法"
+        period["B21"] = "巫師想法"
+        period.merge_cells("B21:H21")
+        period["A22"] = "比賽結果"
+        period.merge_cells("B22:H22")
+        period["A23"] = "賽後想法"
+        period.merge_cells("B23:H23")
+        period.row_dimensions[19].height = 48
+
+        pick.present_newest_first(wb)
+
+        merges = {str(item) for item in period.merged_cells.ranges}
+        spurs = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        )
+        wizards = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "12-24 08:10 克里夫蘭騎士 @ 華盛頓巫師(主)"
+        )
+        self.assertIn(f"A{spurs}:H{spurs}", merges)
+        self.assertIn(f"A{wizards}:H{wizards}", merges)
+        self.assertEqual(period.cell(wizards + 1, 2).value, "巫師（主）")
+        self.assertEqual(period.cell(wizards + 1, 3).value, "騎士")
+        quote = next(
+            row for row in range(wizards + 1, period.max_row + 1)
+            if period.cell(row, 1).value == "12-24 02:01"
+        )
+        self.assertEqual(period.cell(quote, 2).value, "61% 386人")
+        self.assertEqual(period.row_dimensions[quote].height, 20)
+        note = next(
+            row for row in range(wizards + 1, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前想法"
+        )
+        self.assertEqual(period.cell(note, 2).value, "巫師想法")
+        self.assertIn(f"B{note}:H{note}", merges)
+        self.assertLess(spurs, wizards)
+
 
 if __name__ == "__main__":
     unittest.main()

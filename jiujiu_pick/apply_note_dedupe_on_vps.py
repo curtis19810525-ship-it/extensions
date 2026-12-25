@@ -31,9 +31,9 @@ def main() -> None:
     shutil.copy2(TARGET, backup)
     shutil.copy2(source, TARGET)
     text = TARGET.read_text(encoding="utf-8")
-    if "開賽時間改了仍算同一場" not in text:
+    if "開賽時間改了仍算同一場" not in text or "def repair_period_layout" not in text:
         shutil.copy2(backup, TARGET)
-        raise SystemExit("覆蓋後沒有新的同一場規則")
+        raise SystemExit("覆蓋後沒有新的同一場規則或版面修復")
     py = python_for(ROOT)
     try:
         subprocess.check_call([py, "-m", "py_compile", str(TARGET)])
