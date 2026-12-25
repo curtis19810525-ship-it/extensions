@@ -2324,7 +2324,7 @@ def _period_last_col(ws):
         for cell in row:
             if cell.value not in (None, ""):
                 last = max(last, cell.column)
-    return last
+    return max(last, 2)
 
 
 def _shift_row_left(ws, row, last_col):
