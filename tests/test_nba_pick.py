@@ -1415,6 +1415,67 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(note, "這是比較完整的賽前想法")
         self.assertEqual(pick_text, "馬刺受讓4分")
 
+    def test_period_merge_writes_through_stale_quote_merge(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-26 01:00 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period.merge_cells("A1:H1")
+        period["A2"] = "時間"
+        period["B2"] = "尼克（主）"
+        period["A3"] = "12-24 13:01"
+        period["B3"] = "37% 21人"
+        period["A4"] = "賽前預測"
+        period["A5"] = "賽前想法"
+        period["B5"] = "舊想法"
+        period.merge_cells("B5:H5")
+        period["A6"] = "比賽結果"
+        period.merge_cells("B6:H6")
+        period["A7"] = "賽後想法"
+        period.merge_cells("B7:H7")
+        period["A9"] = "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period.merge_cells("A9:H9")
+        period["A10"] = "時間"
+        period["B10"] = "尼克（主）"
+        period["A11"] = "12-24 12:01"
+        period["B11"] = "43% 21人"
+        period.merge_cells("B11:H11")
+        period["A12"] = "賽前預測"
+        period["A13"] = "賽前想法"
+        period["B13"] = "完整想法"
+        period.merge_cells("B13:H13")
+        period["A14"] = "比賽結果"
+        period.merge_cells("B14:H14")
+        period["A15"] = "賽後想法"
+        period.merge_cells("B15:H15")
+
+        removed = pick.merge_period_games(period)
+
+        self.assertEqual(removed, 1)
+        titles = [
+            period.cell(row, 1).value
+            for row in range(1, period.max_row + 1)
+            if pick._title_key(period.cell(row, 1).value)
+        ]
+        self.assertEqual(titles, ["12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"])
+        quotes = [
+            period.cell(row, 1).value
+            for row in range(1, period.max_row + 1)
+            if pick._quote_key(period.cell(row, 1).value, None)
+        ]
+        self.assertEqual(quotes, ["12-24 12:01", "12-24 13:01"])
+        kept = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "12-24 12:01"
+        )
+        self.assertEqual(period.cell(kept, 2).value, "43% 21人")
+        last_content = max(
+            row for row in range(1, period.max_row + 1)
+            if any(period.cell(row, col).value not in (None, "") for col in range(1, 9))
+        )
+        for merged in period.merged_cells.ranges:
+            self.assertLessEqual(merged.max_row, last_content)
+
     def test_period_sheet_restores_title_merges_and_slid_columns(self):
         wb = Workbook()
         period = wb.active
@@ -1494,6 +1555,12 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(period.cell(note, 2).value, "巫師想法")
         self.assertIn(f"B{note}:H{note}", merges)
         self.assertLess(spurs, wizards)
+        last_content = max(
+            row for row in range(1, period.max_row + 1)
+            if any(period.cell(row, col).value not in (None, "") for col in range(1, 9))
+        )
+        for merged in period.merged_cells.ranges:
+            self.assertLessEqual(merged.max_row, last_content)
 
 
 if __name__ == "__main__":

@@ -1126,6 +1126,7 @@ def _snapshot_row(ws, row, max_col):
 
 
 def _write_snapshot(ws, row, cells, height):
+    _unmerge_row(ws, row)
     for col, data in enumerate(cells, 1):
         cell = ws.cell(row, col)
         # value 是 None 時，cell(row, col, None) 不會清掉舊值，排序後舊資料會留在原格。
@@ -1147,6 +1148,9 @@ def _permute_rows(ws, order):
     mapping = {old: new for new, old in enumerate(order, 1)}
     merges = list(ws.merged_cells.ranges)
     for merged in merges:
+        for row in range(merged.min_row, merged.max_row + 1):
+            for col in range(merged.min_col, merged.max_col + 1):
+                ws.cell(row, col)
         ws.unmerge_cells(str(merged))
     for new_row, old_row in enumerate(order, 1):
         cells, height = snaps[old_row]
@@ -2092,6 +2096,9 @@ def _note_merge_span(ws, row):
 def _unmerge_row(ws, row):
     for merged in list(ws.merged_cells.ranges):
         if merged.min_row <= row <= merged.max_row:
+            for merged_row in range(merged.min_row, merged.max_row + 1):
+                for col in range(merged.min_col, merged.max_col + 1):
+                    ws.cell(merged_row, col)
             ws.unmerge_cells(str(merged))
 
 
@@ -2121,6 +2128,7 @@ def _prefer_text(current, incoming) -> str:
 
 def merge_period_games(ws):
     """同一天、同一組對戰只留一場。標題改成比較新的開賽時間，盤口依時間合併。"""
+    repair_period_layout(ws)
     blocks = _iter_game_blocks(ws)
     groups = []
     for block in blocks:
@@ -2240,6 +2248,7 @@ def _merge_period_group(ws, group) -> int:
             other_header = _block_label_row(other_rows, ws, PICK_LABEL)
             if other_header is None:
                 continue
+            _unmerge_row(ws, pick_header)
             for col in range(2, max_col + 1):
                 if ws.cell(pick_header, col).value in (None, "") and ws.cell(other_header, col).value not in (None, ""):
                     ws.cell(pick_header, col, ws.cell(other_header, col).value)
@@ -2249,6 +2258,7 @@ def _merge_period_group(ws, group) -> int:
         pick_row = pick_header + 1
         keeper_rows = _refresh_block_rows(ws, newest_title)
     if pick_row:
+        _unmerge_row(ws, pick_row)
         for col, value in picks.items():
             if ws.cell(pick_row, col).value in (None, ""):
                 ws.cell(pick_row, col, value)
@@ -2276,6 +2286,8 @@ def _merge_period_group(ws, group) -> int:
             _unmerge_row(ws, row)
         ws.delete_rows(current[0], len(current))
         removed += 1
+    if removed:
+        repair_period_layout(ws)
     return removed
 
 
@@ -2321,8 +2333,9 @@ def repair_period_layout(ws):
     last_col = _period_last_col(ws)
     blocks = _iter_game_blocks(ws)
     owned = {row for block in blocks for row in block}
+    preamble_end = min(owned) - 1 if owned else (ws.max_row or 1)
     for merged in list(ws.merged_cells.ranges):
-        if merged.min_row not in owned and merged.max_row not in owned:
+        if merged.max_row <= preamble_end:
             continue
         for row in range(merged.min_row, merged.max_row + 1):
             for col in range(merged.min_col, merged.max_col + 1):
