@@ -1142,6 +1142,7 @@ def _write_snapshot(ws, row, cells, height):
 def _permute_rows(ws, order):
     """order 是舊列號由上到下的新順序。"""
     if order == list(range(1, len(order) + 1)):
+        _drop_rows_after(ws, len(order))
         return
     max_col = ws.max_column or 1
     snaps = {row: _snapshot_row(ws, row, max_col) for row in order}
@@ -1172,6 +1173,20 @@ def _permute_rows(ws, order):
             end_column=merged.max_col,
         )
     _remap_validations(ws, mapping)
+    _drop_rows_after(ws, len(order))
+
+
+def _drop_rows_after(ws, last_kept):
+    extra = (ws.max_row or 0) - last_kept
+    if last_kept < 1 or extra <= 0:
+        return
+    for merged in list(ws.merged_cells.ranges):
+        if merged.max_row > last_kept:
+            for row in range(merged.min_row, merged.max_row + 1):
+                for col in range(merged.min_col, merged.max_col + 1):
+                    ws.cell(row, col)
+            ws.unmerge_cells(str(merged))
+    ws.delete_rows(last_kept + 1, extra)
 
 
 def _hoist_merged_value(ws, min_row, max_row, min_col, max_col):
@@ -2129,27 +2144,30 @@ def _prefer_text(current, incoming) -> str:
 def merge_period_games(ws):
     """同一天、同一組對戰只留一場。標題改成比較新的開賽時間，盤口依時間合併。"""
     repair_period_layout(ws)
-    blocks = _iter_game_blocks(ws)
-    groups = []
-    for block in blocks:
-        title = str(ws.cell(block[0], 1).value or "")
-        key = _title_key(title)
-        teams = teams_from_title(title)
-        placed = False
-        for group in groups:
-            other = str(ws.cell(group[0][0], 1).value or "")
-            if _same_game(key, teams, _title_key(other), teams_from_title(other)):
-                group.append(block)
-                placed = True
-                break
-        if not placed:
-            groups.append([block])
-
     removed = 0
-    for group in groups:
-        if len(group) < 2:
-            continue
-        removed += _merge_period_group(ws, group)
+    while True:
+        blocks = _iter_game_blocks(ws)
+        groups = []
+        for block in blocks:
+            title = str(ws.cell(block[0], 1).value or "")
+            key = _title_key(title)
+            teams = teams_from_title(title)
+            placed = False
+            for group in groups:
+                other = str(ws.cell(group[0][0], 1).value or "")
+                if _same_game(key, teams, _title_key(other), teams_from_title(other)):
+                    group.append(block)
+                    placed = True
+                    break
+            if not placed:
+                groups.append([block])
+        pending = next((group for group in groups if len(group) >= 2), None)
+        if pending is None:
+            break
+        deleted = _merge_period_group(ws, pending)
+        if deleted <= 0:
+            break
+        removed += deleted
     return removed
 
 

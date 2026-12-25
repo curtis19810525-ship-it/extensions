@@ -1415,6 +1415,61 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(note, "這是比較完整的賽前想法")
         self.assertEqual(pick_text, "馬刺受讓4分")
 
+    def test_period_sheet_merges_every_moved_tipoff_pair(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-26 01:00 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period["A2"] = "時間"
+        period["A3"] = "12-24 13:01"
+        period["B3"] = "37% 21人"
+        period["A4"] = "賽前預測"
+        period["A5"] = "賽前想法"
+        period["A6"] = "比賽結果"
+        period["A7"] = "賽後想法"
+        period["A9"] = "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period["A10"] = "時間"
+        period["A11"] = "12-24 12:01"
+        period["B11"] = "43% 21人"
+        period["A12"] = "賽前預測"
+        period["A13"] = "賽前想法"
+        period["A14"] = "比賽結果"
+        period["A15"] = "賽後想法"
+        period["A17"] = "12-26 03:30 邁阿密熱火 @ 波士頓塞爾蒂克(主)"
+        period["A18"] = "時間"
+        period["A19"] = "12-24 13:01"
+        period["A20"] = "賽前預測"
+        period["A21"] = "賽前想法"
+        period["A22"] = "比賽結果"
+        period["A23"] = "賽後想法"
+        period["A25"] = "12-26 03:40 邁阿密熱火 @ 波士頓塞爾蒂克(主)"
+        period["A26"] = "時間"
+        period["A27"] = "12-24 12:01"
+        period["A28"] = "賽前預測"
+        period["A29"] = "賽前想法"
+        period["A30"] = "比賽結果"
+        period["A31"] = "賽後想法"
+
+        removed = pick.merge_period_games(period)
+        pick.order_period_sheet(period)
+
+        titles = [
+            period.cell(row, 1).value
+            for row in range(1, period.max_row + 1)
+            if pick._title_key(period.cell(row, 1).value)
+        ]
+        self.assertEqual(removed, 2)
+        self.assertEqual(titles, [
+            "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)",
+            "12-26 03:40 邁阿密熱火 @ 波士頓塞爾蒂克(主)",
+        ])
+        quotes = [
+            period.cell(row, 1).value
+            for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value in ("12-24 12:01", "12-24 13:01")
+        ]
+        self.assertEqual(quotes, ["12-24 12:01", "12-24 13:01", "12-24 12:01", "12-24 13:01"])
+
     def test_period_merge_writes_through_stale_quote_merge(self):
         wb = Workbook()
         period = wb.active
