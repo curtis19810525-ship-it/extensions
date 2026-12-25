@@ -1348,5 +1348,73 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(ws["B4"].value, "12-23 心得")
 
 
+    def test_period_sheet_merges_same_day_matchup_after_tipoff_moves(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-26 01:00 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period["A2"] = "時間"
+        period["B2"] = "尼克（主）"
+        period["C2"] = "馬刺"
+        period["A3"] = "12-24 13:01"
+        period["B3"] = "37% 21人"
+        period["E3"] = "(4-25)0.95"
+        period["A4"] = "12-25 06:01"
+        period["B4"] = "41% 77人"
+        period["A5"] = "賽前預測"
+        period["B5"] = "AI推薦"
+        period["E5"] = "我的推薦"
+        period["A6"] = None
+        period["E6"] = "馬刺受讓4分"
+        period["A7"] = "賽前想法"
+        period["B7"] = "短"
+        period["A8"] = "比賽結果"
+        period["A9"] = "賽後想法"
+        period["A11"] = "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        period["A12"] = "時間"
+        period["A13"] = "12-24 12:01"
+        period["B13"] = "43% 21人"
+        period["E13"] = "(4-75)0.95"
+        period["A14"] = "賽前預測"
+        period["A15"] = "賽前想法"
+        period["B15"] = "這是比較完整的賽前想法"
+        period["A16"] = "比賽結果"
+        period["A17"] = "賽後想法"
+        period["A19"] = "12-26 01:00 洛杉磯湖人 @ 金州勇士(主)"
+        period["A20"] = "時間"
+        period["A21"] = "12-24 13:01"
+
+        pick.present_newest_first(wb)
+
+        titles = [
+            period.cell(row, 1).value
+            for row in range(1, period.max_row + 1)
+            if pick._title_key(period.cell(row, 1).value)
+        ]
+        self.assertEqual(titles.count("12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"), 1)
+        self.assertNotIn("12-26 01:00 聖安東尼奧馬刺 @ 紐約尼克(主)", titles)
+        self.assertIn("12-26 01:00 洛杉磯湖人 @ 金州勇士(主)", titles)
+        start = titles and next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "12-26 01:10 聖安東尼奧馬刺 @ 紐約尼克(主)"
+        )
+        quotes = []
+        note = None
+        pick_text = None
+        for row in range(start + 1, period.max_row + 1):
+            marker = str(period.cell(row, 1).value or "")
+            if pick._title_key(marker):
+                break
+            if marker == "賽前想法":
+                note = period.cell(row, 2).value
+            if marker == "賽前預測":
+                pick_text = period.cell(row + 1, 5).value
+            if pick._quote_key(period.cell(row, 1).value, None):
+                quotes.append(marker)
+        self.assertEqual(quotes, ["12-24 12:01", "12-24 13:01", "12-25 06:01"])
+        self.assertEqual(note, "這是比較完整的賽前想法")
+        self.assertEqual(pick_text, "馬刺受讓4分")
+
+
 if __name__ == "__main__":
     unittest.main()
