@@ -2271,7 +2271,7 @@ def _merge_period_group(ws, group) -> int:
                 if ws.cell(pick_header, col).value in (None, "") and ws.cell(other_header, col).value not in (None, ""):
                     ws.cell(pick_header, col, ws.cell(other_header, col).value)
     pick_row = _pick_value_row(ws, keeper_rows)
-    if pick_row is None and picks and pick_header:
+    if pick_row is None and pick_header:
         ws.insert_rows(pick_header + 1, 1)
         pick_row = pick_header + 1
         keeper_rows = _refresh_block_rows(ws, newest_title)
@@ -2438,6 +2438,36 @@ def repair_period_layout(ws):
                 ws.row_dimensions[row].height = 22
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
                 ws.row_dimensions[row].height = 48
+    restore_period_menus(ws)
+
+
+def restore_period_menus(ws):
+    """重排或合併後，把 AI推薦 和 我的推薦 的下拉選單重新掛回選擇列。"""
+    kept = [item for item in ws.data_validations.dataValidation if item.type != "list"]
+    ws.data_validations.dataValidation = kept
+    for block in _iter_game_blocks(ws):
+        header = _block_label_row(block, ws, PICK_LABEL)
+        if header is None:
+            continue
+        value_row = header + 1
+        marker = str(ws.cell(value_row, 1).value or "").strip()
+        if marker in NOTE_LABELS or marker == PICK_LABEL or _title_key(marker) is not None or _quote_key(marker, None):
+            continue
+        title = str(ws.cell(block[0], 1).value or "")
+        home, away, signed, suffix, on_home = read_latest_line(ws, header)
+        options = menu_options(home, away, signed, suffix, on_home)
+        result = result_below(ws, header)
+        margin = resolve_home_margin(result, home, away)
+        for col in (2, 5):
+            saved = ws.cell(value_row, col).value
+            graded = grade_pick(saved, home, away, margin) if saved and margin is not None else None
+            if graded:
+                continue
+            menu = list(options)
+            text = str(saved or "").strip()
+            if text and text not in menu:
+                menu.insert(0, text)
+            _add_menu(ws, ws.cell(value_row, col), menu)
 
 
 def order_period_sheet(ws):

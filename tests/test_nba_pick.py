@@ -1524,6 +1524,42 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(period.cell(note, 2).fill.fgColor.rgb[-6:], "FFFF00")
         self.assertEqual(period.cell(note + 1, 1).fill.fgColor.rgb[-6:], "D9D9D9")
 
+    def test_period_layout_restores_mine_pick_dropdown(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-27 02:00 波特蘭拓荒者 @ 華盛頓巫師(主)"
+        period["A2"] = "時間"
+        period["B2"] = "巫師（主）"
+        period["C2"] = "拓荒者"
+        period["D2"] = "巫師受讓"
+        period["E2"] = "拓荒者讓"
+        period["A3"] = "12-26 22:24"
+        period["D3"] = "0.95"
+        period["E3"] = "(6-50)0.95"
+        period["A4"] = "賽前預測"
+        period["E4"] = "我的推薦"
+        period["A6"] = "賽前想法"
+        period["A7"] = "比賽結果"
+        period["A8"] = "賽後想法"
+
+        pick.order_period_sheet(period)
+
+        pick_row = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前預測"
+        )
+        self.assertIsNone(period.cell(pick_row + 1, 1).value)
+        self.assertEqual(period.cell(pick_row + 2, 1).value, "賽前想法")
+        formulas = [
+            item.formula1
+            for item in period.data_validations.dataValidation
+            if f"E{pick_row + 1}" in str(item.sqref)
+        ]
+        self.assertTrue(formulas)
+        self.assertIn("拓荒者讓6分", formulas[0])
+        self.assertIn("巫師受讓6分", formulas[0])
+
     def test_period_merge_writes_through_stale_quote_merge(self):
         wb = Workbook()
         period = wb.active
