@@ -2347,7 +2347,9 @@ def _looks_like_money(value) -> bool:
 
 
 def repair_period_layout(ws):
-    """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。"""
+    """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。
+    版面恢復成合併前：賽前預測欄名、單行賠率、標題與筆記底色鋪滿。
+    """
     last_col = _period_last_col(ws)
     blocks = _iter_game_blocks(ws)
     owned = {row for block in blocks for row in block}
@@ -2395,6 +2397,11 @@ def repair_period_layout(ws):
                             body.value = ws.cell(row, col).value
                             ws.cell(row, col).value = None
                             break
+                fill = copy(ws.cell(row, 1).fill)
+                if not fill or fill.fill_type is None:
+                    fill = copy(body.fill)
+                for col in range(1, last_col + 1):
+                    ws.cell(row, col).fill = copy(fill)
                 ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=last_col)
                 ws.row_dimensions[row].height = max(36, _needed_height(ws.cell(row, 2), 48))
                 continue
@@ -2408,12 +2415,29 @@ def repair_period_layout(ws):
                 and _looks_like_money(ws.cell(row, 3).value)
             ):
                 _shift_row_left(ws, row, last_col)
-            if label == "時間" or label == PICK_LABEL:
+            if label == PICK_LABEL:
+                for col, text in HEADER_LABELS:
+                    cell = ws.cell(row, col)
+                    if cell.value in (None, ""):
+                        cell.value = text
+                    cell.font = copy(LABEL_FONT)
+                    cell.fill = copy(LABEL_FILL)
+                ws.cell(row, 1).font = copy(LABEL_FONT)
+                ws.cell(row, 1).fill = copy(LABEL_FILL)
+                for col in range(1, last_col + 1):
+                    ws.cell(row, col).fill = copy(LABEL_FILL)
+                ws.row_dimensions[row].height = 32
+            elif label == "時間":
                 ws.row_dimensions[row].height = 22
             elif _quote_key(ws.cell(row, 1).value, None):
-                ws.row_dimensions[row].height = 20
-            elif label == "" and any(ws.cell(row, col).value not in (None, "") for col in range(2, last_col + 1)):
-                ws.row_dimensions[row].height = 24
+                for col in range(1, last_col + 1):
+                    cell = ws.cell(row, col)
+                    alignment = copy(cell.alignment)
+                    alignment.wrap_text = False
+                    cell.alignment = alignment
+                ws.row_dimensions[row].height = 22
+            elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
+                ws.row_dimensions[row].height = 48
 
 
 def order_period_sheet(ws):

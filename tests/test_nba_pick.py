@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import Workbook
-from openpyxl.styles import Border, Side
+from openpyxl.styles import Alignment, Border, PatternFill, Side
 
 ROOT = Path(__file__).resolve().parents[1]
 PICK = ROOT / "jiujiu_pick" / "nba_pick.py"
@@ -626,7 +626,7 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(period["A6"].value, "11-21 07:02")
         self.assertEqual(period["A7"].value, "賽前預測")
         self.assertEqual(period["A8"].value, "比賽結果")
-        self.assertIn("B8:D8", {str(item) for item in period.merged_cells.ranges})
+        self.assertIn("B8:G8", {str(item) for item in period.merged_cells.ranges})
         self.assertEqual(period["A10"].value, "11-20 09:00 勇士 @ 灰熊(主)")
         self.assertEqual(period["A11"].value, "時間")
         self.assertEqual(period["A12"].value, "11-20 07:02")
@@ -1470,6 +1470,60 @@ class NoteDedupeTest(unittest.TestCase):
         ]
         self.assertEqual(quotes, ["12-24 12:01", "12-24 13:01", "12-24 12:01", "12-24 13:01"])
 
+    def test_period_layout_restores_pick_labels_odds_and_note_fill(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-27 02:00 波特蘭拓荒者 @ 華盛頓巫師(主)"
+        period["A1"].fill = PatternFill("solid", fgColor="C6EFCE")
+        period["A2"] = "時間"
+        period["B2"] = "巫師（主）"
+        period["C2"] = "拓荒者"
+        period["K2"] = "客獨贏"
+        period["A3"] = "12-26 19:01"
+        period["D3"] = "(5-50)0.95"
+        period["D3"].alignment = Alignment(wrap_text=True)
+        period.row_dimensions[3].height = 20
+        period["A4"] = "賽前預測"
+        period.row_dimensions[4].height = 22
+        period.row_dimensions[5].height = 24
+        period["A6"] = "賽前想法"
+        period["A6"].fill = PatternFill("solid", fgColor="FFFF00")
+        period["B6"] = "想法"
+        period["A7"] = "比賽結果"
+        period["A7"].fill = PatternFill("solid", fgColor="D9D9D9")
+        period["A8"] = "賽後想法"
+        period["A8"].fill = PatternFill("solid", fgColor="FFFF00")
+
+        pick.order_period_sheet(period)
+
+        title = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "12-27 02:00 波特蘭拓荒者 @ 華盛頓巫師(主)"
+        )
+        merges = {str(item) for item in period.merged_cells.ranges}
+        self.assertIn(f"A{title}:K{title}", merges)
+        quote = title + 2
+        self.assertEqual(period.cell(quote, 4).value, "(5-50)0.95")
+        self.assertFalse(period.cell(quote, 4).alignment.wrap_text)
+        self.assertEqual(period.row_dimensions[quote].height, 22)
+        pick_row = next(
+            row for row in range(title, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前預測"
+        )
+        self.assertEqual(period.cell(pick_row, 2).value, "AI推薦")
+        self.assertEqual(period.cell(pick_row, 3).value, "賽後結果")
+        self.assertEqual(period.cell(pick_row, 4).value, "預測結果")
+        self.assertEqual(period.cell(pick_row, 5).value, "我的推薦")
+        self.assertEqual(period.cell(pick_row, 2).fill.fgColor.rgb[-6:], "DDEBF7")
+        self.assertEqual(period.row_dimensions[pick_row].height, 32)
+        self.assertEqual(period.row_dimensions[pick_row + 1].height, 48)
+        note = pick_row + 2
+        self.assertEqual(period.cell(note, 1).value, "賽前想法")
+        self.assertIn(f"B{note}:K{note}", merges)
+        self.assertEqual(period.cell(note, 2).fill.fgColor.rgb[-6:], "FFFF00")
+        self.assertEqual(period.cell(note + 1, 1).fill.fgColor.rgb[-6:], "D9D9D9")
+
     def test_period_merge_writes_through_stale_quote_merge(self):
         wb = Workbook()
         period = wb.active
@@ -1602,7 +1656,8 @@ class NoteDedupeTest(unittest.TestCase):
             if period.cell(row, 1).value == "12-24 02:01"
         )
         self.assertEqual(period.cell(quote, 2).value, "61% 386人")
-        self.assertEqual(period.row_dimensions[quote].height, 20)
+        self.assertEqual(period.row_dimensions[quote].height, 22)
+        self.assertFalse(period.cell(quote, 2).alignment.wrap_text)
         note = next(
             row for row in range(wizards + 1, period.max_row + 1)
             if period.cell(row, 1).value == "賽前想法"
