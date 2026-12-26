@@ -2316,6 +2316,18 @@ def _refresh_block_rows(ws, title):
     return None
 
 
+PHONE_NOTE_LAST_COL = 5  # iPhone 16e 凍結 A 欄後，B 到 E 是不用左右滑就看得到的寬度。
+
+
+def _note_view_width(ws, note_end):
+    total = 0.0
+    for col in range(2, note_end + 1):
+        letter = get_column_letter(col)
+        width = ws.column_dimensions[letter].width
+        total += float(width) if isinstance(width, (int, float)) and width > 0 else 8.43
+    return max(total, 12.0)
+
+
 def _period_last_col(ws):
     last = 1
     for merged in ws.merged_cells.ranges:
@@ -2349,6 +2361,7 @@ def _looks_like_money(value) -> bool:
 def repair_period_layout(ws):
     """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。
     版面恢復成合併前：賽前預測欄名、單行賠率、標題與筆記底色鋪滿。
+    賽前想法依手機寬度換行。
     """
     last_col = _period_last_col(ws)
     blocks = _iter_game_blocks(ws)
@@ -2402,8 +2415,10 @@ def repair_period_layout(ws):
                     fill = copy(body.fill)
                 for col in range(1, last_col + 1):
                     ws.cell(row, col).fill = copy(fill)
-                ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=last_col)
-                ws.row_dimensions[row].height = max(36, _needed_height(ws.cell(row, 2), 48))
+                note_end = min(last_col, PHONE_NOTE_LAST_COL)
+                body.alignment = copy(NOTE_ALIGN)
+                ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=note_end)
+                ws.row_dimensions[row].height = max(36, _needed_height(body, _note_view_width(ws, note_end)))
                 continue
             if header_slid and row >= header:
                 _shift_row_left(ws, row, last_col)

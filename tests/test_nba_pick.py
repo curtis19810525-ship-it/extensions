@@ -626,7 +626,7 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(period["A6"].value, "11-21 07:02")
         self.assertEqual(period["A7"].value, "賽前預測")
         self.assertEqual(period["A8"].value, "比賽結果")
-        self.assertIn("B8:G8", {str(item) for item in period.merged_cells.ranges})
+        self.assertIn("B8:E8", {str(item) for item in period.merged_cells.ranges})
         self.assertEqual(period["A10"].value, "11-20 09:00 勇士 @ 灰熊(主)")
         self.assertEqual(period["A11"].value, "時間")
         self.assertEqual(period["A12"].value, "11-20 07:02")
@@ -1520,7 +1520,7 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(period.row_dimensions[pick_row + 1].height, 48)
         note = pick_row + 2
         self.assertEqual(period.cell(note, 1).value, "賽前想法")
-        self.assertIn(f"B{note}:K{note}", merges)
+        self.assertIn(f"B{note}:E{note}", merges)
         self.assertEqual(period.cell(note, 2).fill.fgColor.rgb[-6:], "FFFF00")
         self.assertEqual(period.cell(note + 1, 1).fill.fgColor.rgb[-6:], "D9D9D9")
 
@@ -1559,6 +1559,38 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertTrue(formulas)
         self.assertIn("拓荒者讓6分", formulas[0])
         self.assertIn("巫師受讓6分", formulas[0])
+
+    def test_period_pregame_note_wraps_within_phone_width(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-27 01:00 多倫多暴龍 @ 奧蘭多魔術(主)"
+        period["A2"] = "時間"
+        period["B2"] = "魔術（主）"
+        period["C2"] = "暴龍"
+        period["K2"] = "客獨贏"
+        period["A3"] = "12-27 07:01"
+        period["A4"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["B6"] = "魔術金流70%偏高，讓分一下降的跡象，我覺得暴龍有機會。"
+        period["A7"] = "比賽結果"
+        period["A8"] = "賽後想法"
+
+        pick.order_period_sheet(period)
+
+        note = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前想法"
+        )
+        merges = {str(item) for item in period.merged_cells.ranges}
+        self.assertIn(f"B{note}:E{note}", merges)
+        self.assertNotIn(f"B{note}:K{note}", merges)
+        self.assertTrue(period.cell(note, 2).alignment.wrap_text)
+        self.assertGreater(period.row_dimensions[note].height, 36)
+        self.assertEqual(
+            period.cell(note, 2).value,
+            "魔術金流70%偏高，讓分一下降的跡象，我覺得暴龍有機會。",
+        )
 
     def test_period_merge_writes_through_stale_quote_merge(self):
         wb = Workbook()
@@ -1699,7 +1731,7 @@ class NoteDedupeTest(unittest.TestCase):
             if period.cell(row, 1).value == "賽前想法"
         )
         self.assertEqual(period.cell(note, 2).value, "巫師想法")
-        self.assertIn(f"B{note}:H{note}", merges)
+        self.assertIn(f"B{note}:E{note}", merges)
         self.assertLess(spurs, wizards)
         last_content = max(
             row for row in range(1, period.max_row + 1)
