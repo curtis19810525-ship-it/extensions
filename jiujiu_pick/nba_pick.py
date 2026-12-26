@@ -1126,6 +1126,7 @@ def _snapshot_row(ws, row, max_col):
 
 
 def _write_snapshot(ws, row, cells, height):
+    _unmerge_row(ws, row)
     for col, data in enumerate(cells, 1):
         cell = ws.cell(row, col)
         # value 是 None 時，cell(row, col, None) 不會清掉舊值，排序後舊資料會留在原格。
@@ -1141,12 +1142,16 @@ def _write_snapshot(ws, row, cells, height):
 def _permute_rows(ws, order):
     """order 是舊列號由上到下的新順序。"""
     if order == list(range(1, len(order) + 1)):
+        _drop_rows_after(ws, len(order))
         return
     max_col = ws.max_column or 1
     snaps = {row: _snapshot_row(ws, row, max_col) for row in order}
     mapping = {old: new for new, old in enumerate(order, 1)}
     merges = list(ws.merged_cells.ranges)
     for merged in merges:
+        for row in range(merged.min_row, merged.max_row + 1):
+            for col in range(merged.min_col, merged.max_col + 1):
+                ws.cell(row, col)
         ws.unmerge_cells(str(merged))
     for new_row, old_row in enumerate(order, 1):
         cells, height = snaps[old_row]
@@ -1168,6 +1173,20 @@ def _permute_rows(ws, order):
             end_column=merged.max_col,
         )
     _remap_validations(ws, mapping)
+    _drop_rows_after(ws, len(order))
+
+
+def _drop_rows_after(ws, last_kept):
+    extra = (ws.max_row or 0) - last_kept
+    if last_kept < 1 or extra <= 0:
+        return
+    for merged in list(ws.merged_cells.ranges):
+        if merged.max_row > last_kept:
+            for row in range(merged.min_row, merged.max_row + 1):
+                for col in range(merged.min_col, merged.max_col + 1):
+                    ws.cell(row, col)
+            ws.unmerge_cells(str(merged))
+    ws.delete_rows(last_kept + 1, extra)
 
 
 def _hoist_merged_value(ws, min_row, max_row, min_col, max_col):
@@ -2034,7 +2053,426 @@ def rehome_period_notes(ws):
     clear_recommendation_echoes(ws)
 
 
+def _row_richness(ws, row) -> int:
+    total = 0
+    for col in range(1, (ws.max_column or 1) + 1):
+        value = ws.cell(row, col).value
+        if value not in (None, ""):
+            total += len(str(value).strip())
+    return total
+
+
+def _block_quote_rows(ws, rows):
+    title_key = _title_key(ws.cell(rows[0], 1).value)
+    quotes = []
+    seen_header = False
+    for row in rows[1:]:
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker == "時間":
+            seen_header = True
+            continue
+        if not seen_header:
+            continue
+        if marker in QUOTE_STOPS or marker in NOTE_LABELS or _title_key(marker) is not None:
+            break
+        if _quote_key(ws.cell(row, 1).value, title_key) is not None:
+            quotes.append(row)
+    return quotes
+
+
+def _block_label_row(rows, ws, label):
+    for row in rows:
+        if str(ws.cell(row, 1).value or "").strip() == label:
+            return row
+    return None
+
+
+def _pick_value_row(ws, rows):
+    header = _block_label_row(rows, ws, PICK_LABEL)
+    if header is None:
+        return None
+    for row in rows:
+        if row <= header:
+            continue
+        marker = str(ws.cell(row, 1).value or "").strip()
+        if marker in NOTE_LABELS or marker in QUOTE_STOPS or _title_key(marker) is not None:
+            return None
+        return row
+    return None
+
+
+def _note_merge_span(ws, row):
+    for merged in ws.merged_cells.ranges:
+        if merged.min_row == row and merged.max_row == row and merged.min_col >= 2:
+            return merged.min_col, merged.max_col
+    return None
+
+
+def _unmerge_row(ws, row):
+    for merged in list(ws.merged_cells.ranges):
+        if merged.min_row <= row <= merged.max_row:
+            for merged_row in range(merged.min_row, merged.max_row + 1):
+                for col in range(merged.min_col, merged.max_col + 1):
+                    ws.cell(merged_row, col)
+            ws.unmerge_cells(str(merged))
+
+
+def _copy_row_values(ws, source, dest):
+    last = max(ws.max_column or 1, 1)
+    for col in range(1, last + 1):
+        src = ws.cell(source, col)
+        target = ws.cell(dest, col)
+        target.value = src.value
+        target.font = copy(src.font)
+        target.fill = copy(src.fill)
+        target.border = copy(src.border)
+        target.alignment = copy(src.alignment)
+        target.number_format = src.number_format
+    ws.row_dimensions[dest].height = ws.row_dimensions[source].height
+
+
+def _prefer_text(current, incoming) -> str:
+    left = str(current or "").strip()
+    right = str(incoming or "").strip()
+    if not right:
+        return left
+    if not left or len(right) > len(left):
+        return right
+    return left
+
+
+def merge_period_games(ws):
+    """同一天、同一組對戰只留一場。標題改成比較新的開賽時間，盤口依時間合併。"""
+    repair_period_layout(ws)
+    removed = 0
+    while True:
+        blocks = _iter_game_blocks(ws)
+        groups = []
+        for block in blocks:
+            title = str(ws.cell(block[0], 1).value or "")
+            key = _title_key(title)
+            teams = teams_from_title(title)
+            placed = False
+            for group in groups:
+                other = str(ws.cell(group[0][0], 1).value or "")
+                if _same_game(key, teams, _title_key(other), teams_from_title(other)):
+                    group.append(block)
+                    placed = True
+                    break
+            if not placed:
+                groups.append([block])
+        pending = next((group for group in groups if len(group) >= 2), None)
+        if pending is None:
+            break
+        deleted = _merge_period_group(ws, pending)
+        if deleted <= 0:
+            break
+        removed += deleted
+    return removed
+
+
+def _merge_period_group(ws, group) -> int:
+    parsed = []
+    for block in group:
+        title = str(ws.cell(block[0], 1).value or "")
+        parsed.append({
+            "title": title,
+            "key": _title_key(title),
+            "rows": block,
+        })
+    keeper = max(parsed, key=lambda item: (item["key"] or (), len(_block_quote_rows(ws, item["rows"]))))
+    newest_title = keeper["title"]
+    for item in parsed:
+        if item["key"] and keeper["key"] and item["key"] > keeper["key"]:
+            newest_title = item["title"]
+            keeper = item
+
+    max_col = ws.max_column or 1
+    quotes = {}
+    for item in parsed:
+        title_key = item["key"]
+        newer = item["key"] == max(part["key"] or () for part in parsed)
+        for row in _block_quote_rows(ws, item["rows"]):
+            stamp = _quote_key(ws.cell(row, 1).value, title_key)
+            snap = _snapshot_row(ws, row, max_col)
+            previous = quotes.get(stamp)
+            if previous is None or _row_richness(ws, row) > previous["richness"] or (
+                _row_richness(ws, row) == previous["richness"] and newer
+            ):
+                quotes[stamp] = {"snap": snap, "richness": _row_richness(ws, row)}
+
+    notes = {}
+    spans = {}
+    for label in NOTE_LABELS:
+        kept = ""
+        span = None
+        for item in parsed:
+            row = _block_label_row(item["rows"], ws, label)
+            if row is None:
+                continue
+            kept = _prefer_text(kept, _note_body(ws, row))
+            span = span or _note_merge_span(ws, row)
+        notes[label] = kept
+        spans[label] = span
+
+    picks = {}
+    for item in parsed:
+        row = _pick_value_row(ws, item["rows"])
+        if row is None:
+            continue
+        for col in range(2, max_col + 1):
+            value = ws.cell(row, col).value
+            if value in (None, ""):
+                continue
+            picks[col] = _prefer_text(picks.get(col), value)
+
+    keeper_rows = _refresh_block_rows(ws, keeper["title"])
+    if not keeper_rows:
+        return 0
+    ws.cell(keeper_rows[0], 1, newest_title)
+
+    existing = {}
+    title_key = _title_key(newest_title)
+    for row in _block_quote_rows(ws, keeper_rows):
+        existing[_quote_key(ws.cell(row, 1).value, title_key)] = row
+    missing = [stamp for stamp in sorted(quotes) if stamp not in existing]
+    if missing:
+        anchor = _block_label_row(keeper_rows, ws, PICK_LABEL) or (keeper_rows[-1] + 1)
+        for label in NOTE_LABELS:
+            row = _block_label_row(keeper_rows, ws, label)
+            if row:
+                _unmerge_row(ws, row)
+        ws.insert_rows(anchor, len(missing))
+        for offset, stamp in enumerate(missing):
+            cells, height = quotes[stamp]["snap"]
+            _write_snapshot(ws, anchor + offset, cells, height)
+        keeper_rows = _refresh_block_rows(ws, newest_title)
+
+    for stamp, row in (
+        (_quote_key(ws.cell(row, 1).value, title_key), row)
+        for row in _block_quote_rows(ws, keeper_rows)
+    ):
+        chosen = quotes.get(stamp)
+        if chosen and chosen["richness"] >= _row_richness(ws, row):
+            cells, height = chosen["snap"]
+            _write_snapshot(ws, row, cells, height)
+
+    pick_header = _block_label_row(keeper_rows, ws, PICK_LABEL)
+    if pick_header:
+        for item in parsed:
+            other_rows = _refresh_block_rows(ws, item["title"])
+            if not other_rows or other_rows[0] == keeper_rows[0]:
+                continue
+            other_header = _block_label_row(other_rows, ws, PICK_LABEL)
+            if other_header is None:
+                continue
+            _unmerge_row(ws, pick_header)
+            for col in range(2, max_col + 1):
+                if ws.cell(pick_header, col).value in (None, "") and ws.cell(other_header, col).value not in (None, ""):
+                    ws.cell(pick_header, col, ws.cell(other_header, col).value)
+    pick_row = _pick_value_row(ws, keeper_rows)
+    if pick_row is None and pick_header:
+        ws.insert_rows(pick_header + 1, 1)
+        pick_row = pick_header + 1
+        keeper_rows = _refresh_block_rows(ws, newest_title)
+    if pick_row:
+        _unmerge_row(ws, pick_row)
+        for col, value in picks.items():
+            if ws.cell(pick_row, col).value in (None, ""):
+                ws.cell(pick_row, col, value)
+            elif len(str(value)) > len(str(ws.cell(pick_row, col).value)):
+                ws.cell(pick_row, col, value)
+
+    for label, text in notes.items():
+        row = _block_label_row(keeper_rows, ws, label)
+        if row is None:
+            continue
+        if text:
+            _set_note_body(ws, row, text)
+        span = spans.get(label)
+        if span and not _note_merge_span(ws, row):
+            ws.merge_cells(start_row=row, start_column=span[0], end_row=row, end_column=span[1])
+
+    removed = 0
+    for item in parsed:
+        if item["title"] == newest_title and item is keeper:
+            continue
+        current = _refresh_block_rows(ws, item["title"])
+        if not current:
+            continue
+        for row in current:
+            _unmerge_row(ws, row)
+        ws.delete_rows(current[0], len(current))
+        removed += 1
+    if removed:
+        repair_period_layout(ws)
+    return removed
+
+
+def _refresh_block_rows(ws, title):
+    for block in _iter_game_blocks(ws):
+        if str(ws.cell(block[0], 1).value or "") == title:
+            return block
+    return None
+
+
+def _period_last_col(ws):
+    last = 1
+    for merged in ws.merged_cells.ranges:
+        last = max(last, merged.max_col)
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row or 1, max_col=max(ws.max_column or 1, 1)):
+        for cell in row:
+            if cell.value not in (None, ""):
+                last = max(last, cell.column)
+    return max(last, 2)
+
+
+def _shift_row_left(ws, row, last_col):
+    for col in range(2, last_col + 1):
+        source = ws.cell(row, col + 1)
+        target = ws.cell(row, col)
+        target.value = source.value
+        target.font = copy(source.font)
+        target.fill = copy(source.fill)
+        target.border = copy(source.border)
+        target.alignment = copy(source.alignment)
+        target.number_format = source.number_format
+    tail = ws.cell(row, last_col + 1)
+    tail.value = None
+
+
+def _looks_like_money(value) -> bool:
+    text = str(value or "")
+    return "%" in text and "人" in text
+
+
+def repair_period_layout(ws):
+    """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。
+    版面恢復成合併前：賽前預測欄名、單行賠率、標題與筆記底色鋪滿。
+    """
+    last_col = _period_last_col(ws)
+    blocks = _iter_game_blocks(ws)
+    owned = {row for block in blocks for row in block}
+    preamble_end = min(owned) - 1 if owned else (ws.max_row or 1)
+    for merged in list(ws.merged_cells.ranges):
+        if merged.max_row <= preamble_end:
+            continue
+        for row in range(merged.min_row, merged.max_row + 1):
+            for col in range(merged.min_col, merged.max_col + 1):
+                ws.cell(row, col)
+        ws.unmerge_cells(str(merged))
+    for block in blocks:
+        title_row = block[0]
+        title_cell = ws.cell(title_row, 1)
+        if not str(title_cell.value or "").strip():
+            for col in range(2, last_col + 1):
+                if str(ws.cell(title_row, col).value or "").strip():
+                    title_cell.value = ws.cell(title_row, col).value
+                    break
+        fill = copy(title_cell.fill)
+        font = copy(title_cell.font)
+        for col in range(1, last_col + 1):
+            cell = ws.cell(title_row, col)
+            if col > 1 and cell.value not in (None, ""):
+                cell.value = None
+            cell.fill = copy(fill)
+            cell.font = copy(font)
+        ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=last_col)
+        ws.row_dimensions[title_row].height = 28
+        header = None
+        for row in block[1:]:
+            if str(ws.cell(row, 1).value or "").strip() == "時間":
+                header = row
+                break
+        header_home = str(ws.cell(header, 2).value or "") if header else ""
+        header_away = str(ws.cell(header, 3).value or "") if header else ""
+        header_slid = bool(header) and not header_home.strip() and ("（主）" in header_away or "(主)" in header_away)
+        for row in block[1:]:
+            label = str(ws.cell(row, 1).value or "").strip()
+            if label in NOTE_LABELS:
+                body = ws.cell(row, 2)
+                if body.value in (None, ""):
+                    for col in range(3, last_col + 1):
+                        if ws.cell(row, col).value not in (None, ""):
+                            body.value = ws.cell(row, col).value
+                            ws.cell(row, col).value = None
+                            break
+                fill = copy(ws.cell(row, 1).fill)
+                if not fill or fill.fill_type is None:
+                    fill = copy(body.fill)
+                for col in range(1, last_col + 1):
+                    ws.cell(row, col).fill = copy(fill)
+                ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=last_col)
+                ws.row_dimensions[row].height = max(36, _needed_height(ws.cell(row, 2), 48))
+                continue
+            if header_slid and row >= header:
+                _shift_row_left(ws, row, last_col)
+            elif (
+                header
+                and row > header
+                and _quote_key(ws.cell(row, 1).value, None)
+                and ws.cell(row, 2).value in (None, "")
+                and _looks_like_money(ws.cell(row, 3).value)
+            ):
+                _shift_row_left(ws, row, last_col)
+            if label == PICK_LABEL:
+                for col, text in HEADER_LABELS:
+                    cell = ws.cell(row, col)
+                    if cell.value in (None, ""):
+                        cell.value = text
+                    cell.font = copy(LABEL_FONT)
+                    cell.fill = copy(LABEL_FILL)
+                ws.cell(row, 1).font = copy(LABEL_FONT)
+                ws.cell(row, 1).fill = copy(LABEL_FILL)
+                for col in range(1, last_col + 1):
+                    ws.cell(row, col).fill = copy(LABEL_FILL)
+                ws.row_dimensions[row].height = 32
+            elif label == "時間":
+                ws.row_dimensions[row].height = 22
+            elif _quote_key(ws.cell(row, 1).value, None):
+                for col in range(1, last_col + 1):
+                    cell = ws.cell(row, col)
+                    alignment = copy(cell.alignment)
+                    alignment.wrap_text = False
+                    cell.alignment = alignment
+                ws.row_dimensions[row].height = 22
+            elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
+                ws.row_dimensions[row].height = 48
+    restore_period_menus(ws)
+
+
+def restore_period_menus(ws):
+    """重排或合併後，把 AI推薦 和 我的推薦 的下拉選單重新掛回選擇列。"""
+    kept = [item for item in ws.data_validations.dataValidation if item.type != "list"]
+    ws.data_validations.dataValidation = kept
+    for block in _iter_game_blocks(ws):
+        header = _block_label_row(block, ws, PICK_LABEL)
+        if header is None:
+            continue
+        value_row = header + 1
+        marker = str(ws.cell(value_row, 1).value or "").strip()
+        if marker in NOTE_LABELS or marker == PICK_LABEL or _title_key(marker) is not None or _quote_key(marker, None):
+            continue
+        title = str(ws.cell(block[0], 1).value or "")
+        home, away, signed, suffix, on_home = read_latest_line(ws, header)
+        options = menu_options(home, away, signed, suffix, on_home)
+        result = result_below(ws, header)
+        margin = resolve_home_margin(result, home, away)
+        for col in (2, 5):
+            saved = ws.cell(value_row, col).value
+            graded = grade_pick(saved, home, away, margin) if saved and margin is not None else None
+            if graded:
+                continue
+            menu = list(options)
+            text = str(saved or "").strip()
+            if text and text not in menu:
+                menu.insert(0, text)
+            _add_menu(ws, ws.cell(value_row, col), menu)
+
+
 def order_period_sheet(ws):
+    merge_period_games(ws)
+    repair_period_layout(ws)
     rehome_period_notes(ws)
     last = ws.max_row or 1
     blocks = []
@@ -2083,6 +2521,7 @@ def order_period_sheet(ws):
     for rows in kept_blocks:
         ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
     _permute_rows(ws, ordered)
+    repair_period_layout(ws)
 
 
 def _score_fits(text, home, away):
