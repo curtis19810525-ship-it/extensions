@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""下載玖九盤口變化，合併賽事筆記裡同一天的重複場次，再傳回去。"""
+"""下載玖九盤口變化，合併同一天的重複場次，再傳回去。"""
 
 from __future__ import annotations
 
@@ -82,6 +82,11 @@ def main() -> None:
     wb = load_workbook(BytesIO(raw))
     if "賽事筆記" not in wb.sheetnames:
         raise SystemExit("找不到賽事筆記")
+    if "時段觀察" not in wb.sheetnames:
+        raise SystemExit("找不到時段觀察")
+    merged_games = nba_pick.merge_period_games(wb["時段觀察"])
+    nba_pick.order_period_sheet(wb["時段觀察"])
+    nba_pick.repair_period_layout(wb["時段觀察"])
     removed = nba_pick.dedupe_note_archive(wb["賽事筆記"])
     nba_pick.order_note_archive(wb["賽事筆記"])
     nba_pick.repair_note_lines(wb["賽事筆記"])
@@ -91,7 +96,8 @@ def main() -> None:
     assert_cloud_file_not_open(REMOTE, token)
     upload_bytes_or_stop(REMOTE, token, out.getvalue())
     print(f"已寫回 {REMOTE}")
-    print(f"合併刪除 {removed} 列")
+    print(f"時段觀察合併 {merged_games} 場")
+    print(f"賽事筆記合併刪除 {removed} 列")
 
 
 if __name__ == "__main__":
