@@ -13,6 +13,7 @@ import re
 import sys
 from datetime import datetime
 from openpyxl import load_workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -630,7 +631,81 @@ def _settled_games(archive, predicate):
     return chosen
 
 
-def compare_game(game, latest, archive) -> dict:
+def _show_quote(value) -> str:
+    return normalize_quote(value).replace("(", "（").replace(")", "）")
+
+
+def _favorite_name(item) -> str:
+    return _text(item.get("客隊")) if _text(item.get("讓分方")) == "客" else _text(item.get("主隊"))
+
+
+def _other_name(item) -> str:
+    return _text(item.get("主隊")) if _text(item.get("讓分方")) == "客" else _text(item.get("客隊"))
+
+
+def _cover_text(item, field: str) -> str:
+    result = _text(item.get(field))
+    if result == "走":
+        return "走盤"
+    if result == "過":
+        return f"{_favorite_name(item)}過盤"
+    if result == "倒":
+        return f"{_other_name(item)}過盤"
+    return ""
+
+
+def _moneyline_winner(item) -> str:
+    result = _text(item.get("獨贏"))
+    if result == "贏":
+        return f"{_favorite_name(item)}獨贏"
+    if result == "輸":
+        return f"{_other_name(item)}獨贏"
+    return ""
+
+
+def format_source_line(item, book: str) -> str:
+    """一場歷史比賽：時間、比分、A 盤、該組盤口、誰過盤、誰獨贏。"""
+    favorite = _favorite_name(item)
+    parts = [
+        _text(item.get("開賽")),
+        f"{_text(item.get('客隊'))}{item.get('客分')}",
+        f"{_text(item.get('主隊'))}{item.get('主分')}",
+        f"a盤{favorite}讓{_show_quote(item.get('讓分A'))}",
+    ]
+    if book == "B":
+        parts.append(f"b盤{_show_quote(item.get('讓分B'))}")
+        cover_field = "B結算"
+    elif book == "C":
+        parts.append(f"c盤{_show_quote(item.get('讓分C'))}")
+        cover_field = "C結算"
+    else:
+        away = _text(item.get("客隊"))
+        home = _text(item.get("主隊"))
+        parts.append(f"獨贏 {away}{odds_key(item.get('獨贏客'))}/{home}{odds_key(item.get('獨贏主'))}")
+        cover_field = "A結算"
+    head = " ".join(parts[:3]) + " " + ",".join(parts[3:])
+    tail = " ".join(piece for piece in (_cover_text(item, cover_field), _moneyline_winner(item)) if piece)
+    return f"{head} {tail}".strip()
+
+
+def format_source_comment(b_rows, c_rows, ml_rows) -> str:
+    sections = []
+    for title, rows, book in (
+        ("B 來源", b_rows, "B"),
+        ("C 來源", c_rows, "C"),
+        ("獨贏來源", ml_rows, "ML"),
+    ):
+        lines = [title]
+        if not rows:
+            lines.append("尚無歷史比賽")
+        else:
+            ordered = sorted(rows, key=lambda item: _text(item.get("開賽")))
+            lines.extend(format_source_line(item, book) for item in ordered)
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
+
+
+def compare_sources(game, latest, archive) -> tuple:
     current = game_key(game["開賽"], game["客隊"], game["主隊"])
 
     def not_self(item):
@@ -662,6 +737,11 @@ def compare_game(game, latest, archive) -> dict:
         and latest.get("獨贏客")
         and latest.get("獨贏主"),
     )
+    return b_rows, c_rows, ml_rows
+
+
+def compare_game(game, latest, archive) -> dict:
+    b_rows, c_rows, ml_rows = compare_sources(game, latest, archive)
 
     def count_spread(rows, field):
         covers = sum(1 for item in rows if item.get(field) == "過")
@@ -746,6 +826,7 @@ def _clear_misplaced_compare(ws, target_col) -> None:
                 if cursor > row and (_is_title(marker) or marker == "時間"):
                     break
                 ws.cell(cursor, col).value = None
+                ws.cell(cursor, col).comment = None
                 cursor += 1
 
 
@@ -770,10 +851,15 @@ def write_period_compares(ws, games, archive) -> int:
             if not row:
                 continue
             result = compare_game(game, quote, archive)
+            b_rows, c_rows, ml_rows = compare_sources(game, quote, archive)
             cell = ws.cell(row, col, format_period_compare(result))
             cell.font = BODY_FONT
             cell.alignment = body_align
             cell.border = THIN
+            comment = Comment(format_source_comment(b_rows, c_rows, ml_rows), "盤口比對")
+            comment.width = 280
+            comment.height = 160
+            cell.comment = comment
             ws.row_dimensions[row].height = PERIOD_COMPARE_HEIGHT
             written += 1
     return written

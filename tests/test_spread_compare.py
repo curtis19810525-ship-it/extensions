@@ -13,6 +13,8 @@ from jiujiu_pick.spread_compare import (
     compare_game,
     format_moneyline_compare,
     format_period_compare,
+    format_source_comment,
+    format_source_line,
     format_spread_compare,
     parse_quote,
     read_period_games,
@@ -241,8 +243,37 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(saved["時段觀察"].cell(2, 12).value, "盤口比對")
             self.assertIsNone(saved["時段觀察"].cell(2, 13).value)
             self.assertEqual(saved["時段觀察"].cell(3, 12).value, first)
+            comment = saved["時段觀察"].cell(3, 12).comment
+            self.assertIsNotNone(comment)
+            self.assertIn("B 來源", comment.text)
+            self.assertIn("湖人110 勇士100", comment.text)
+            self.assertIn("a盤湖人讓（4-75）0.95", comment.text)
+            self.assertIn("b盤（4）0.925", comment.text)
         finally:
             os.unlink(handle.name)
+
+    def test_source_line_matches_the_agreed_format(self):
+        item = _history_row(
+            "12-22 08:00", "熱火", "塞爾提克",
+            "(4)0.95", "(4)0.925", "(4-50)0.90",
+            "0.610", "1.45", 120, 112, side="客",
+        )
+        self.assertEqual(
+            format_source_line(item, "B"),
+            "12-22 08:00 熱火120 塞爾提克112 a盤熱火讓（4）0.95,b盤（4）0.925 熱火過盤 熱火獨贏",
+        )
+        self.assertEqual(
+            format_source_line(item, "C"),
+            "12-22 08:00 熱火120 塞爾提克112 a盤熱火讓（4）0.95,c盤（4-50）0.90 熱火過盤 熱火獨贏",
+        )
+        self.assertEqual(
+            format_source_line(item, "ML"),
+            "12-22 08:00 熱火120 塞爾提克112 a盤熱火讓（4）0.95,獨贏 熱火0.61/塞爾提克1.45 熱火過盤 熱火獨贏",
+        )
+        empty = format_source_comment([], [], [])
+        self.assertIn("B 來源\n尚無歷史比賽", empty)
+        self.assertIn("C 來源\n尚無歷史比賽", empty)
+        self.assertIn("獨贏來源\n尚無歷史比賽", empty)
 
     def test_compare_column_stays_beside_odds_when_helper_columns_exist(self):
         wb = Workbook()

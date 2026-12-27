@@ -1121,6 +1121,7 @@ def _snapshot_row(ws, row, max_col):
             "border": copy(cell.border),
             "alignment": copy(cell.alignment),
             "number_format": cell.number_format,
+            "comment": copy(cell.comment) if cell.comment is not None else None,
         })
     return cells, ws.row_dimensions[row].height
 
@@ -1136,6 +1137,7 @@ def _write_snapshot(ws, row, cells, height):
         cell.border = data["border"]
         cell.alignment = data["alignment"]
         cell.number_format = data["number_format"]
+        cell.comment = copy(data["comment"]) if data.get("comment") is not None else None
     ws.row_dimensions[row].height = height
 
 
