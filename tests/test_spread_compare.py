@@ -244,6 +244,42 @@ class SpreadCompareTest(unittest.TestCase):
         finally:
             os.unlink(handle.name)
 
+    def test_compare_column_stays_beside_odds_when_helper_columns_exist(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "12-21 05:00太陽灰熊(主)"
+        headers = ["時間", "灰熊（主）", "太陽", "灰熊讓分", "太陽受讓", "灰熊讓分B", "太陽受讓B", "灰熊讓分C", "太陽受讓C", "太陽獨贏", "灰熊獨贏"]
+        for col, header in enumerate(headers, 1):
+            ws.cell(2, col, header)
+        ws.cell(2, 40, "主金流%")
+        ws.cell(2, 41, "讓分A")
+        ws.cell(2, 42, "盤口比對")
+        ws["A3"] = "12-20 12:01"
+        ws["D3"] = "(4-75)0.95"
+        ws["F3"] = "(4)0.925"
+        ws["H3"] = "(4-50)0.90"
+        ws["J3"] = 0.584
+        ws["K3"] = 1.52
+        ws.cell(3, 42, "舊欄")
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)["時段觀察"]
+            self.assertEqual(saved.cell(2, 12).value, "盤口比對")
+            self.assertIn("B ", saved.cell(3, 12).value)
+            self.assertEqual(saved.cell(2, 40).value, "主金流%")
+            self.assertEqual(saved.cell(2, 41).value, "讓分A")
+            self.assertIsNone(saved.cell(2, 42).value)
+            self.assertIsNone(saved.cell(3, 42).value)
+        finally:
+            os.unlink(handle.name)
+
     def test_period_compare_text_keeps_three_lines(self):
         text = format_period_compare({
             "B比對": "1過/0倒，100%，推薦",

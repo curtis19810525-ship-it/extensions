@@ -701,27 +701,58 @@ def _widths(ws, headers, widths):
     ws.print_title_rows = "1:1"
 
 
+def _odds_block_end(ws, header_row) -> int:
+    """盤口區從 A 欄開始。碰到空白欄或金流欄就停，後面的輔助欄不算。"""
+    end = 1
+    seen_odds = False
+    for col in range(1, (ws.max_column or 1) + 1):
+        header = _text(ws.cell(header_row, col).value)
+        if header == PERIOD_COMPARE_HEADER:
+            continue
+        if not header:
+            if seen_odds:
+                break
+            continue
+        if "金流" in header:
+            break
+        end = col
+        if any(token in header for token in ("讓分", "受讓", "獨贏")):
+            seen_odds = True
+    return end
+
+
 def _period_compare_column(ws) -> int:
-    found = None
-    last_header = 1
+    end = 1
     for row in range(1, (ws.max_row or 1) + 1):
         if _text(ws.cell(row, 1).value) != "時間":
             continue
+        end = max(end, _odds_block_end(ws, row))
+    return end + 1
+
+
+def _clear_misplaced_compare(ws, target_col) -> None:
+    last_row = ws.max_row or 1
+    for row in range(1, last_row + 1):
+        if _text(ws.cell(row, 1).value) != "時間":
+            continue
         for col in range(1, (ws.max_column or 1) + 1):
-            header = _text(ws.cell(row, col).value)
-            if not header:
+            if col == target_col:
                 continue
-            last_header = max(last_header, col)
-            if header == PERIOD_COMPARE_HEADER:
-                found = col
-    if found:
-        return found
-    return last_header + 1
+            if _text(ws.cell(row, col).value) != PERIOD_COMPARE_HEADER:
+                continue
+            cursor = row
+            while cursor <= last_row:
+                marker = _text(ws.cell(cursor, 1).value)
+                if cursor > row and (_is_title(marker) or marker == "時間"):
+                    break
+                ws.cell(cursor, col).value = None
+                cursor += 1
 
 
 def write_period_compares(ws, games, archive) -> int:
     """每一列盤口用自己的球頭和水位查歷史，寫在該場右側同一欄。"""
     col = _period_compare_column(ws)
+    _clear_misplaced_compare(ws, col)
     letter = get_column_letter(col)
     ws.column_dimensions[letter].width = PERIOD_COMPARE_WIDTH
     written = 0
