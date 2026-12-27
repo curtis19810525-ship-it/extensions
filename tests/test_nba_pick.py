@@ -1769,5 +1769,86 @@ class NoteDedupeTest(unittest.TestCase):
             self.assertLessEqual(merged.max_row, last_content)
 
 
+class DiaryColumnTests(unittest.TestCase):
+    def _book(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-28 07:10 夏洛特黃蜂 @ 邁阿密熱火(主)"
+        period["A2"] = "時間"
+        period["A3"] = "賽前預測"
+        period["A4"] = "賽前想法"
+        period["A5"] = "比賽結果"
+        period["A6"] = "賽後想法"
+        period["A8"] = "12-27 08:00 多倫多暴龍 @ 奧蘭多魔術(主)"
+        period["A9"] = "時間"
+        period["A10"] = "賽前預測"
+        period["A11"] = "賽前想法"
+        period["B11"] = "魔術金流70%偏高，我覺得暴龍有機會"
+        period["A12"] = "比賽結果"
+        period["A13"] = "賽後想法"
+        archive = wb.create_sheet("賽事筆記")
+        headers = ["場次", "每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"]
+        for col, name in enumerate(headers, 1):
+            archive.cell(1, col, name)
+        archive["A2"] = "12-28 07:10\n黃蜂@\n熱火（主）"
+        archive["C2"] = "熱火戰力完整，看好熱火"
+        archive["A3"] = "12-27 02:00\n拓荒者@\n巫師（主）"
+        archive["B3"] = "12/27（日）反向操作，盤口故意營造出不看好的樣子，最後過盤"
+        archive["C3"] = "12/27（日）反向操作，盤口故意營造出不看好的樣子，最後過盤"
+        archive["E3"] = "巫師讓分過盤"
+        archive["A4"] = "12-27 08:00\n暴龍@\n魔術（主）"
+        archive["C4"] = "魔術金流70%偏高，我覺得暴龍有機會"
+        archive.merge_cells("B3:B4")
+        return wb
+
+    def test_old_fixed_columns_treat_diary_as_pregame_thought(self):
+        wb = self._book()
+        archive = wb["賽事筆記"]
+        misread = archive.cell(3, 2).value
+        self.assertEqual(misread, archive.cell(3, 3).value)
+        notes = {
+            "12-27 02:00\n拓荒者@\n巫師（主）": {
+                "賽前想法": misread,
+                "比賽結果": archive.cell(3, 3).value,
+                "賽後想法": "",
+            },
+            "12-28 07:10 夏洛特黃蜂 @ 邁阿密熱火(主)": {
+                "賽前想法": "",
+                "比賽結果": "",
+                "賽後想法": "",
+            },
+        }
+        pick.merge_picks(wb, notes)
+        self.assertEqual(notes["12-28 07:10 夏洛特黃蜂 @ 邁阿密熱火(主)"]["賽前想法"], "熱火戰力完整，看好熱火")
+        self.assertEqual(notes["12-27 02:00\n拓荒者@\n巫師（主）"]["賽前想法"], "")
+        self.assertEqual(notes["12-27 02:00\n拓荒者@\n巫師（主）"]["比賽結果"], "巫師讓分過盤")
+        self.assertEqual(archive["B3"].value, "12/27（日）反向操作，盤口故意營造出不看好的樣子，最後過盤")
+
+    def test_blank_period_thought_returns_from_archive(self):
+        wb = self._book()
+        pick.present_newest_first(wb)
+        period = wb["時段觀察"]
+        archive = wb["賽事筆記"]
+        heat = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前想法"
+        )
+        self.assertEqual(period.cell(heat, 2).value, "熱火戰力完整，看好熱火")
+        thought_col = next(col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "賽前想法")
+        diary_col = next(col for col in range(1, archive.max_column + 1) if archive.cell(1, col).value == "每日心得")
+        wizard = next(
+            row for row in range(2, archive.max_row + 1)
+            if "巫師" in str(archive.cell(row, 1).value or "")
+        )
+        self.assertEqual(archive.cell(wizard, diary_col).value, "12/27（日）反向操作，盤口故意營造出不看好的樣子，最後過盤")
+        self.assertFalse(archive.cell(wizard, thought_col).value)
+        raptor = next(
+            row for row in range(2, archive.max_row + 1)
+            if "暴龍" in str(archive.cell(row, 1).value or "")
+        )
+        self.assertEqual(archive.cell(raptor, thought_col).value, "魔術金流70%偏高，我覺得暴龍有機會")
+
+
 if __name__ == "__main__":
     unittest.main()
