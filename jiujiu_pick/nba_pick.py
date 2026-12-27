@@ -1121,6 +1121,7 @@ def _snapshot_row(ws, row, max_col):
             "border": copy(cell.border),
             "alignment": copy(cell.alignment),
             "number_format": cell.number_format,
+            "comment": copy(cell.comment) if cell.comment is not None else None,
         })
     return cells, ws.row_dimensions[row].height
 
@@ -1136,6 +1137,7 @@ def _write_snapshot(ws, row, cells, height):
         cell.border = data["border"]
         cell.alignment = data["alignment"]
         cell.number_format = data["number_format"]
+        cell.comment = copy(data["comment"]) if data.get("comment") is not None else None
     ws.row_dimensions[row].height = height
 
 
@@ -2445,12 +2447,23 @@ def repair_period_layout(ws):
             elif label == "時間":
                 ws.row_dimensions[row].height = 22
             elif _quote_key(ws.cell(row, 1).value, None):
+                compare_col = None
+                if header:
+                    for col in range(1, last_col + 1):
+                        if str(ws.cell(header, col).value or "").strip() == "盤口比對":
+                            compare_col = col
+                            break
                 for col in range(1, last_col + 1):
                     cell = ws.cell(row, col)
                     alignment = copy(cell.alignment)
-                    alignment.wrap_text = False
+                    alignment.wrap_text = bool(compare_col and col == compare_col and cell.value)
+                    if compare_col and col == compare_col and cell.value:
+                        alignment.vertical = "center"
                     cell.alignment = alignment
-                ws.row_dimensions[row].height = 22
+                if compare_col and ws.cell(row, compare_col).value:
+                    ws.row_dimensions[row].height = 48
+                else:
+                    ws.row_dimensions[row].height = 22
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
                 ws.row_dimensions[row].height = 48
     restore_period_menus(ws)

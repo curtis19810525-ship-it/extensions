@@ -1524,6 +1524,34 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertEqual(period.cell(note, 2).fill.fgColor.rgb[-6:], "FFFF00")
         self.assertEqual(period.cell(note + 1, 1).fill.fgColor.rgb[-6:], "D9D9D9")
 
+    def test_period_layout_keeps_quote_compare_wrapped(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-27 02:00 波特蘭拓荒者 @ 華盛頓巫師(主)"
+        period["A2"] = "時間"
+        period["B2"] = "巫師（主）"
+        period["C2"] = "拓荒者"
+        period["K2"] = "客獨贏"
+        period["L2"] = "盤口比對"
+        period["A3"] = "12-26 19:01"
+        period["D3"] = "(5-50)0.95"
+        period["L3"] = "B 1過/0倒，100%，推薦\nC 尚無紀錄\n獨贏 尚無紀錄"
+        period["L3"].alignment = Alignment(wrap_text=False)
+        period.row_dimensions[3].height = 22
+        period["A4"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["B6"] = "想法"
+        period["A7"] = "比賽結果"
+        period["A8"] = "賽後想法"
+
+        pick.repair_period_layout(period)
+
+        self.assertEqual(period.row_dimensions[3].height, 48)
+        self.assertTrue(period.cell(3, 12).alignment.wrap_text)
+        self.assertFalse(period.cell(3, 4).alignment.wrap_text)
+        self.assertIn("A1:L1", {str(item) for item in period.merged_cells.ranges})
+
     def test_period_layout_restores_mine_pick_dropdown(self):
         wb = Workbook()
         period = wb.active
