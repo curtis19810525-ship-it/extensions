@@ -85,6 +85,15 @@ class SheetTests(unittest.TestCase):
         self.assertIn("活塞讓2分-25", formula)
         self.assertIn("老鷹受讓2分贏25", formula)
         self.assertNotIn("0.95", formula)
+        pick.repair_period_layout(ws)
+        self.assertEqual(ws["E4"].alignment.horizontal, "center")
+        self.assertEqual(ws["E4"].alignment.vertical, "center")
+        self.assertEqual(ws["E5"].alignment.horizontal, "center")
+        self.assertEqual(ws["E5"].alignment.vertical, "center")
+        self.assertEqual(ws["E4"].font.size, 16)
+        self.assertEqual(ws["E5"].font.size, 18)
+        self.assertEqual(ws["B4"].font.size, 14)
+        self.assertEqual(ws["B5"].font.size, 16)
 
     def test_two_picks_grade_each_side(self):
         wb = Workbook()
