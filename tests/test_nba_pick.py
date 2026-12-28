@@ -1849,6 +1849,33 @@ class DiaryColumnTests(unittest.TestCase):
         )
         self.assertEqual(archive.cell(raptor, thought_col).value, "魔術金流70%偏高，我覺得暴龍有機會")
 
+    def test_tipoff_change_keeps_pregame_thought(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        old_title = "12-28 07:10  夏洛特黃蜂 @ 邁阿密熱火(主)"
+        new_title = "12-28 07:00  夏洛特黃蜂 @ 邁阿密熱火(主)"
+        period["A1"] = old_title
+        period["A2"] = "賽前想法"
+        period["B2"] = "熱火戰力完整，看好熱火"
+        archive = wb.create_sheet("賽事筆記")
+        archive["A1"] = "場次"
+        archive["B1"] = "每日心得"
+        archive["C1"] = "賽前想法"
+        archive["A2"] = "12-28 07:10\n黃蜂@\n熱火（主）"
+        archive["C2"] = "熱火戰力完整，看好熱火"
+        notes = {old_title: {"賽前想法": "熱火戰力完整，看好熱火", "比賽結果": "", "賽後想法": ""}}
+        pick.merge_picks(wb, notes)
+        notes.setdefault(new_title, {"賽前想法": "", "比賽結果": "", "賽後想法": ""})
+        period["A1"] = new_title
+        period["B2"] = None
+        period["A3"] = "賽前預測"
+        period["A4"] = "賽前想法"
+        period["B4"] = None
+        pick.render_pick(period, new_title, 3, notes)
+        self.assertEqual(period["B4"].value, "熱火戰力完整，看好熱火")
+        self.assertEqual(notes[new_title]["賽前想法"], "熱火戰力完整，看好熱火")
+
 
 if __name__ == "__main__":
     unittest.main()

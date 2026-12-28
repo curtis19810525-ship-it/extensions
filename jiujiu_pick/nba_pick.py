@@ -603,7 +603,63 @@ def label_spread_headers(ws, pick_row: int):
         )
 
 
+def adopt_game_notes(notes, title):
+    """開賽時間改了，標題會變。同一場舊標題裡的三行筆記要接到新標題。"""
+    if not isinstance(notes, dict) or not title:
+        return {}
+    slot = notes.get(title)
+    if not isinstance(slot, dict):
+        slot = {}
+        notes[title] = slot
+    key = _title_key(title)
+    teams = teams_from_title(title)
+    for other, fields in list(notes.items()):
+        if other == title or not isinstance(fields, dict) or "@" not in str(other):
+            continue
+        if not _same_game(key, teams, _title_key(other), teams_from_title(other)):
+            continue
+        for label in NOTE_LABELS:
+            incoming = _note_text(fields.get(label))
+            if not _note_text(slot.get(label)) and incoming:
+                slot[label] = fields.get(label)
+    return slot
+
+
+def _note_rows_below(ws, pick_row):
+    found = {}
+    for current in range(pick_row, (ws.max_row or pick_row) + 1):
+        marker = str(ws.cell(current, 1).value or "").strip()
+        if current > pick_row and _title_key(marker) is not None:
+            break
+        if marker in NOTE_LABELS:
+            found[marker] = current
+    return found
+
+
+def restore_written_notes(ws, title, pick_row, game_notes):
+    """寫入時若新標題對不到舊筆記，從同一場舊標題或賽事筆記補回空白列。"""
+    slot = adopt_game_notes(game_notes, title) if isinstance(game_notes, dict) else {}
+    archive_fields = {}
+    book = getattr(ws, "parent", None)
+    if book is not None and "賽事筆記" in getattr(book, "sheetnames", []):
+        diary = capture_diary(book["賽事筆記"])
+        source = _find_note_game(read_archive_notes(book, diary), title)
+        if source is not None:
+            archive_fields = source["fields"]
+    for label, note_row in _note_rows_below(ws, pick_row).items():
+        if _note_text(_note_body(ws, note_row)):
+            continue
+        text = _note_text(slot.get(label)) or _note_text(archive_fields.get(label))
+        if not text:
+            continue
+        _set_note_body(ws, note_row, text)
+        if isinstance(slot, dict):
+            slot[label] = text
+    return slot
+
+
 def render_pick(ws, title, row, game_notes, last_col=None):
+    restore_written_notes(ws, title, row, game_notes)
     fill_sheet_finals(ws)
     label_spread_headers(ws, row)
     home, away, signed, suffix, on_home = read_latest_line(ws, row)
