@@ -294,6 +294,7 @@ PERIOD_HELPER_COL = 40
 PERIOD_TITLE_HEIGHT = 36
 PERIOD_HEADER_HEIGHT = 24
 PERIOD_QUOTE_HEIGHT = 28
+PERIOD_CHART_POINTS = 7.5 / 2.54 * 72
 
 
 def display_club(name) -> str:
@@ -2693,6 +2694,81 @@ def _looks_like_money(value) -> bool:
     return "%" in text and "人" in text
 
 
+def _row_is_blank(ws, row):
+    for col in range(1, (ws.max_column or 1) + 1):
+        if ws.cell(row, col).value not in (None, ""):
+            return False
+    return True
+
+
+def _sheet_row_height(ws, row):
+    height = ws.row_dimensions[row].height
+    if isinstance(height, (int, float)) and height > 0:
+        return float(height)
+    return 15.0
+
+
+def _chart_anchor_row(chart):
+    anchor = getattr(chart, "anchor", None)
+    if isinstance(anchor, str):
+        matched = re.search(r"(\d+)$", anchor)
+        return int(matched.group(1)) if matched else None
+    marker = getattr(anchor, "_from", None)
+    if marker is None:
+        return None
+    return int(marker.row) + 1
+
+
+def _set_chart_anchor_row(chart, row):
+    anchor = getattr(chart, "anchor", None)
+    if isinstance(anchor, str):
+        matched = re.match(r"([A-Z]+)", anchor)
+        if matched:
+            chart.anchor = f"{matched.group(1)}{row}"
+        return
+    marker = getattr(anchor, "_from", None)
+    if marker is None:
+        return
+    delta = (row - 1) - int(marker.row)
+    marker.row = row - 1
+    end = getattr(anchor, "to", None)
+    if end is not None:
+        end.row = int(end.row) + delta
+
+
+def compact_period_blank_rows(ws):
+    """刪掉每場筆記後面整列空白的列。內容高度不夠放右側圖表時，留下剛好夠用的空列。"""
+    if ws is None:
+        return 0
+    delete = []
+    for block in _iter_game_blocks(ws):
+        content_rows = [row for row in block if not _row_is_blank(ws, row)]
+        if not content_rows:
+            continue
+        last_content = max(content_rows)
+        height = sum(_sheet_row_height(ws, row) for row in block if row <= last_content)
+        for row in block:
+            if row <= last_content or not _row_is_blank(ws, row):
+                continue
+            if height >= PERIOD_CHART_POINTS:
+                delete.append(row)
+            else:
+                height += _sheet_row_height(ws, row)
+    if not delete:
+        return 0
+    deleted = set(delete)
+    for chart in getattr(ws, "_charts", []):
+        anchor_row = _chart_anchor_row(chart)
+        if not anchor_row:
+            continue
+        shift = sum(1 for row in deleted if row < anchor_row)
+        if shift:
+            _set_chart_anchor_row(chart, anchor_row - shift)
+    kept = [row for row in range(1, (ws.max_row or 1) + 1) if row not in deleted]
+    _permute_rows(ws, kept)
+    return len(deleted)
+
+
 def repair_period_layout(ws):
     """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。
     版面恢復成合併前：賽前預測欄名、單行賠率、標題與筆記底色鋪滿。
@@ -2887,6 +2963,8 @@ def order_period_sheet(ws):
         ordered.extend(_normalize_block(ws, rows, _title_key(ws.cell(rows[0], 1).value)))
     _permute_rows(ws, ordered)
     repair_period_layout(ws)
+    if compact_period_blank_rows(ws):
+        repair_period_layout(ws)
 
 
 def _score_fits(text, home, away):
