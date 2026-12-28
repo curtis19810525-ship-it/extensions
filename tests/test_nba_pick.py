@@ -1876,6 +1876,63 @@ class DiaryColumnTests(unittest.TestCase):
         self.assertEqual(period["B4"].value, "熱火戰力完整，看好熱火")
         self.assertEqual(notes[new_title]["賽前想法"], "熱火戰力完整，看好熱火")
 
+    def test_blank_period_thought_returns_from_archive_and_keeps_away_header(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "最近三天。時間由舊到新"
+        period["A3"] = "12-29 08:40  紐奧良鵜鶘 @ 多倫多暴龍(主)"
+        period["A4"] = "時間"
+        period["B4"] = "暴龍（主）"
+        period["C4"] = None
+        period["A5"] = "12-28 19:01"
+        period["A6"] = "賽前預測"
+        period["A8"] = "賽前想法"
+        period["A9"] = "比賽結果"
+        period["A10"] = "賽後想法"
+        period["A12"] = "12-28 07:10  夏洛特黃蜂 @ 邁阿密熱火(主)"
+        period["A13"] = "時間"
+        period["B13"] = "熱火（主）"
+        period["C13"] = "黃蜂"
+        period["A14"] = "12-28 06:01"
+        period["A15"] = "賽前預測"
+        period["A17"] = "賽前想法"
+        period["B17"] = None
+        period["A18"] = "比賽結果"
+        period["B18"] = "（客）黃蜂129/（主）熱火123，（客）黃蜂贏6分，讓分沒過"
+        period["A19"] = "賽後想法"
+        archive = wb.create_sheet("賽事筆記")
+        archive["A1"] = "場次"
+        archive["B1"] = "每日心得"
+        archive["C1"] = "賽前想法"
+        archive["E1"] = "比賽結果"
+        archive["A2"] = "12-28 07:10\n黃蜂@\n熱火（主）"
+        archive["C2"] = "熱火戰力完整，看好熱火"
+        pick.present_newest_first(wb)
+        period = wb["時段觀察"]
+        raptor_header = next(
+            row for row in range(1, period.max_row + 1)
+            if str(period.cell(row, 1).value or "").strip() == "時間"
+            and "暴龍" in str(period.cell(row, 2).value or "")
+        )
+        self.assertEqual(period.cell(raptor_header, 3).value, "鵜鶘")
+        heat_thought = None
+        title = ""
+        for row in range(1, period.max_row + 1):
+            marker = str(period.cell(row, 1).value or "").strip()
+            if "@" in marker:
+                title = marker
+            if marker == "賽前想法" and "熱火" in title:
+                heat_thought = period.cell(row, 2).value
+        self.assertEqual(heat_thought, "熱火戰力完整，看好熱火")
+        archive = wb["賽事筆記"]
+        kept = [
+            archive.cell(row, 3).value
+            for row in range(2, archive.max_row + 1)
+            if "熱火" in str(archive.cell(row, 1).value or "")
+        ]
+        self.assertIn("熱火戰力完整，看好熱火", kept)
+
 
 if __name__ == "__main__":
     unittest.main()

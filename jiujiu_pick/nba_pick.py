@@ -857,6 +857,35 @@ def separate_diary_thoughts(ws):
     return cleared
 
 
+def restore_period_team_headers(ws):
+    """時段觀察表頭 B 欄是主隊，C 欄是客隊。空白時依場次標題補回。"""
+    if ws is None:
+        return 0
+    fixed = 0
+    for block in _iter_game_blocks(ws):
+        title = str(ws.cell(block[0], 1).value or "")
+        home, away = teams_from_title(title)
+        header = None
+        for row in block:
+            if str(ws.cell(row, 1).value or "").strip() == "時間":
+                header = row
+                break
+        if header is None or not home or not away:
+            continue
+        for merged in list(ws.merged_cells.ranges):
+            if merged.min_row == header and merged.max_row == header and merged.min_col <= 3 and merged.max_col >= 2:
+                ws.unmerge_cells(str(merged))
+        home_text = str(ws.cell(header, 2).value or "").strip()
+        away_text = str(ws.cell(header, 3).value or "").strip()
+        if not home_text:
+            ws.cell(header, 2, f"{display_club(home)}（主）")
+            fixed += 1
+        if not away_text:
+            ws.cell(header, 3, display_club(away))
+            fixed += 1
+    return fixed
+
+
 def restore_notes_from_archive(period, archive):
     """時段觀察空白的三行筆記，用賽事筆記同一場補回。"""
     if period is None or archive is None:
@@ -2999,6 +3028,13 @@ def sync_archive_notes(period, archive):
                 if _normalize_note_text(current) != _normalize_note_text(wanted):
                     _assign(archive.cell(item["row"], col), wanted)
             elif current:
+                home, away = item["teams"]
+                roster = [name for row in rows for name in row["teams"] if name]
+                mentioned = _mentioned_teams(current, roster)
+                fits = not mentioned or all(same_team(name, home) or same_team(name, away) for name in mentioned)
+                # 時段觀察這格空白時，賽事筆記裡同一場原本的想法先留著，最後再補回時段觀察。
+                if label in ("賽前想法", "賽後想法") and fits and not _score_items(current):
+                    continue
                 _assign(archive.cell(item["row"], col), None)
 
 
@@ -3262,6 +3298,10 @@ def present_newest_first(wb, diary=None):
         fill_archive_verdicts(wb["賽事筆記"])
         restore_diary(wb["賽事筆記"], diary)
         repair_note_lines(wb["賽事筆記"], diary)
+    if "時段觀察" in names:
+        if "賽事筆記" in names:
+            restore_notes_from_archive(wb["時段觀察"], wb["賽事筆記"])
+        restore_period_team_headers(wb["時段觀察"])
 
 
 def archive_picks(wb, game_notes, diary=None):
