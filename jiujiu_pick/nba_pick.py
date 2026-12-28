@@ -603,7 +603,63 @@ def label_spread_headers(ws, pick_row: int):
         )
 
 
+def adopt_game_notes(notes, title):
+    """開賽時間改了，標題會變。同一場舊標題裡的三行筆記要接到新標題。"""
+    if not isinstance(notes, dict) or not title:
+        return {}
+    slot = notes.get(title)
+    if not isinstance(slot, dict):
+        slot = {}
+        notes[title] = slot
+    key = _title_key(title)
+    teams = teams_from_title(title)
+    for other, fields in list(notes.items()):
+        if other == title or not isinstance(fields, dict) or "@" not in str(other):
+            continue
+        if not _same_game(key, teams, _title_key(other), teams_from_title(other)):
+            continue
+        for label in NOTE_LABELS:
+            incoming = _note_text(fields.get(label))
+            if not _note_text(slot.get(label)) and incoming:
+                slot[label] = fields.get(label)
+    return slot
+
+
+def _note_rows_below(ws, pick_row):
+    found = {}
+    for current in range(pick_row, (ws.max_row or pick_row) + 1):
+        marker = str(ws.cell(current, 1).value or "").strip()
+        if current > pick_row and _title_key(marker) is not None:
+            break
+        if marker in NOTE_LABELS:
+            found[marker] = current
+    return found
+
+
+def restore_written_notes(ws, title, pick_row, game_notes):
+    """寫入時若新標題對不到舊筆記，從同一場舊標題或賽事筆記補回空白列。"""
+    slot = adopt_game_notes(game_notes, title) if isinstance(game_notes, dict) else {}
+    archive_fields = {}
+    book = getattr(ws, "parent", None)
+    if book is not None and "賽事筆記" in getattr(book, "sheetnames", []):
+        diary = capture_diary(book["賽事筆記"])
+        source = _find_note_game(read_archive_notes(book, diary), title)
+        if source is not None:
+            archive_fields = source["fields"]
+    for label, note_row in _note_rows_below(ws, pick_row).items():
+        if _note_text(_note_body(ws, note_row)):
+            continue
+        text = _note_text(slot.get(label)) or _note_text(archive_fields.get(label))
+        if not text:
+            continue
+        _set_note_body(ws, note_row, text)
+        if isinstance(slot, dict):
+            slot[label] = text
+    return slot
+
+
 def render_pick(ws, title, row, game_notes, last_col=None):
+    restore_written_notes(ws, title, row, game_notes)
     fill_sheet_finals(ws)
     label_spread_headers(ws, row)
     home, away, signed, suffix, on_home = read_latest_line(ws, row)
@@ -648,9 +704,220 @@ def _title_above(ws, row: int):
     return ""
 
 
+def _note_text(value):
+    text = str(value or "").strip()
+    if text == "客分-主分":
+        return ""
+    return text
+
+
+def _same_note(left, right) -> bool:
+    left_text = _normalize_note_text(left)
+    right_text = _normalize_note_text(right)
+    return bool(left_text) and left_text == right_text
+
+
+def _diary_text(diary, title) -> str:
+    day = _row_date(title)
+    if day is None:
+        return ""
+    return str((diary or {}).get(day, "") or "").strip()
+
+
+def _without_diary(text, diary_text) -> str:
+    text = _note_text(text)
+    if text and diary_text and _same_note(text, diary_text):
+        return ""
+    return text
+
+
+def read_archive_notes(wb, diary=None):
+    """依欄名讀賽事筆記。每日心得在第 2 欄時，不能再把第 2 欄當成賽前想法。"""
+    if wb is None:
+        return []
+    if hasattr(wb, "sheetnames"):
+        if "賽事筆記" not in wb.sheetnames:
+            return []
+        ws = wb["賽事筆記"]
+    else:
+        ws = wb
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return []
+    if diary is None:
+        diary = capture_diary(ws)
+    columns = {label: _named_column(ws, header_row, label, create=False) for label in NOTE_LABELS}
+    games = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title or _title_key(title) is None:
+            continue
+        fields = {}
+        for label, col in columns.items():
+            fields[label] = _note_text(ws.cell(row, col).value) if col else ""
+        fields["賽前想法"] = _without_diary(fields.get("賽前想法"), _diary_text(diary, title))
+        games.append({
+            "title": title,
+            "key": _title_key(title),
+            "teams": teams_from_title(title),
+            "fields": fields,
+        })
+    return games
+
+
+def harvest_period_note_fields(ws, diary=None):
+    games = []
+    if ws is None:
+        return games
+    current = None
+    for row in range(1, (ws.max_row or 0) + 1):
+        raw = ws.cell(row, 1).value
+        text = str(raw or "").strip()
+        if _title_key(text) is not None:
+            current = {
+                "title": text,
+                "key": _title_key(text),
+                "teams": teams_from_title(text),
+                "fields": {label: "" for label in NOTE_LABELS},
+            }
+            games.append(current)
+            continue
+        if current is None or text not in NOTE_LABELS:
+            continue
+        value = _note_text(_note_body(ws, row))
+        if text == "賽前想法":
+            value = _without_diary(value, _diary_text(diary, current["title"]))
+        current["fields"][text] = value
+    return games
+
+
+def _find_note_game(games, title):
+    key = _title_key(title)
+    teams = teams_from_title(title)
+    hits = [
+        game for game in games
+        if _same_game(game["key"], game["teams"], key, teams)
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    for game in hits:
+        if game["key"] == key:
+            return game
+    if hits:
+        return max(hits, key=lambda game: game["key"] or ())
+    return None
+
+
+def correct_note_columns(wb, notes):
+    """舊的賽事筆記讀法仍看固定欄號。加入每日心得後，改依欄名把三行筆記讀回來。"""
+    if not isinstance(notes, dict) or wb is None:
+        return notes
+    diary = {}
+    if "賽事筆記" in getattr(wb, "sheetnames", []):
+        diary = capture_diary(wb["賽事筆記"])
+    archive_games = read_archive_notes(wb, diary) if "賽事筆記" in getattr(wb, "sheetnames", []) else []
+    period_games = []
+    if "時段觀察" in getattr(wb, "sheetnames", []):
+        period_games = harvest_period_note_fields(wb["時段觀察"], diary)
+    titles = [title for title in list(notes) if isinstance(title, str) and "@" in title]
+    for game in period_games + archive_games:
+        if game["title"] not in titles:
+            titles.append(game["title"])
+    for title in titles:
+        period = _find_note_game(period_games, title)
+        archive = _find_note_game(archive_games, title)
+        if period is None and archive is None:
+            continue
+        slot = notes.setdefault(title, {})
+        if not isinstance(slot, dict):
+            continue
+        for label in NOTE_LABELS:
+            period_text = (period or {}).get("fields", {}).get(label, "")
+            archive_text = (archive or {}).get("fields", {}).get(label, "")
+            slot[label] = period_text or archive_text
+    return notes
+
+
+def separate_diary_thoughts(ws):
+    """賽前想法若只是把當天每日心得再寫一次，清掉這份重複文字。"""
+    if ws is None:
+        return 0
+    diary = capture_diary(ws)
+    header_row, title_col = _archive_layout(ws)
+    thought_col = _named_column(ws, header_row, "賽前想法", create=False) if header_row else None
+    if not header_row or not title_col or not thought_col:
+        return 0
+    cleared = 0
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        thought = _note_text(ws.cell(row, thought_col).value)
+        if thought and _same_note(thought, _diary_text(diary, title)):
+            ws.cell(row, thought_col).value = None
+            cleared += 1
+    return cleared
+
+
+def restore_period_team_headers(ws):
+    """時段觀察表頭 B 欄是主隊，C 欄是客隊。空白時依場次標題補回。"""
+    if ws is None:
+        return 0
+    fixed = 0
+    for block in _iter_game_blocks(ws):
+        title = str(ws.cell(block[0], 1).value or "")
+        home, away = teams_from_title(title)
+        header = None
+        for row in block:
+            if str(ws.cell(row, 1).value or "").strip() == "時間":
+                header = row
+                break
+        if header is None or not home or not away:
+            continue
+        for merged in list(ws.merged_cells.ranges):
+            if merged.min_row == header and merged.max_row == header and merged.min_col <= 3 and merged.max_col >= 2:
+                ws.unmerge_cells(str(merged))
+        home_text = str(ws.cell(header, 2).value or "").strip()
+        away_text = str(ws.cell(header, 3).value or "").strip()
+        if not home_text:
+            ws.cell(header, 2, f"{display_club(home)}（主）")
+            fixed += 1
+        if not away_text:
+            ws.cell(header, 3, display_club(away))
+            fixed += 1
+    return fixed
+
+
+def restore_notes_from_archive(period, archive):
+    """時段觀察空白的三行筆記，用賽事筆記同一場補回。"""
+    if period is None or archive is None:
+        return 0
+    diary = capture_diary(archive)
+    archive_games = read_archive_notes(archive, diary)
+    restored = 0
+    for block in _iter_game_blocks(period):
+        title = str(period.cell(block[0], 1).value or "")
+        source = _find_note_game(archive_games, title)
+        if source is None:
+            continue
+        for row in block:
+            label = str(period.cell(row, 1).value or "").strip()
+            if label not in NOTE_LABELS:
+                continue
+            if _note_text(_note_body(period, row)):
+                continue
+            text = source["fields"].get(label, "")
+            if label == "賽前想法":
+                text = _without_diary(text, _diary_text(diary, title))
+            if not text:
+                continue
+            _set_note_body(period, row, text)
+            restored += 1
+    return restored
+
+
 def merge_picks(wb, notes):
     if not isinstance(notes, dict) or "時段觀察" not in wb.sheetnames:
         archive_into(notes, wb, seen=set())
+        correct_note_columns(wb, notes)
         return notes
     ws = wb["時段觀察"]
     seen = set()
@@ -677,6 +944,7 @@ def merge_picks(wb, notes):
             if status in (SUCCESS, FAIL, PUSH):
                 slot["預測結果"] = status
     archive_into(notes, wb, seen)
+    correct_note_columns(wb, notes)
     return notes
 
 
@@ -2760,6 +3028,13 @@ def sync_archive_notes(period, archive):
                 if _normalize_note_text(current) != _normalize_note_text(wanted):
                     _assign(archive.cell(item["row"], col), wanted)
             elif current:
+                home, away = item["teams"]
+                roster = [name for row in rows for name in row["teams"] if name]
+                mentioned = _mentioned_teams(current, roster)
+                fits = not mentioned or all(same_team(name, home) or same_team(name, away) for name in mentioned)
+                # 時段觀察這格空白時，賽事筆記裡同一場原本的想法先留著，最後再補回時段觀察。
+                if label in ("賽前想法", "賽後想法") and fits and not _score_items(current):
+                    continue
                 _assign(archive.cell(item["row"], col), None)
 
 
@@ -3006,19 +3281,27 @@ def present_newest_first(wb, diary=None):
     archive = wb["賽事筆記"] if "賽事筆記" in names else None
     if archive is not None:
         diary = _merge_saved_diary(diary, capture_diary(archive))
+        separate_diary_thoughts(archive)
     if "賽事筆記" in names:
         dedupe_note_archive(wb["賽事筆記"])
+    if "時段觀察" in names and archive is not None:
+        restore_notes_from_archive(wb["時段觀察"], archive)
     if "時段觀察" in names:
         fill_sheet_finals(wb["時段觀察"])
         order_period_sheet(wb["時段觀察"])
     if "時段觀察" in names and "賽事筆記" in names:
         sync_archive_notes(wb["時段觀察"], wb["賽事筆記"])
+        separate_diary_thoughts(wb["賽事筆記"])
     if "賽事筆記" in names:
         dedupe_note_archive(wb["賽事筆記"])
         order_note_archive(wb["賽事筆記"])
         fill_archive_verdicts(wb["賽事筆記"])
         restore_diary(wb["賽事筆記"], diary)
         repair_note_lines(wb["賽事筆記"], diary)
+    if "時段觀察" in names:
+        if "賽事筆記" in names:
+            restore_notes_from_archive(wb["時段觀察"], wb["賽事筆記"])
+        restore_period_team_headers(wb["時段觀察"])
 
 
 def archive_picks(wb, game_notes, diary=None):
