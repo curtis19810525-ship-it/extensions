@@ -280,6 +280,17 @@ def teams_from_title(title):
     return strip_role(right), strip_role(away)
 
 
+PERIOD_NICKNAMES = (
+    "塞爾蒂克", "賽爾蒂克", "賽爾提克", "塞爾提克", "籃網", "尼克", "76人", "暴龍", "公牛", "騎士", "活塞", "溜馬", "公鹿",
+    "老鷹", "黃蜂", "熱火", "魔術", "巫師", "勇士", "快艇", "湖人", "太陽", "國王",
+    "金塊", "灰狼", "雷霆", "拓荒者", "爵士", "獨行俠", "火箭", "灰熊", "鵜鶘", "馬刺",
+)
+PERIOD_HELPER_COL = 40
+PERIOD_TITLE_HEIGHT = 36
+PERIOD_HEADER_HEIGHT = 24
+PERIOD_QUOTE_HEIGHT = 28
+
+
 def display_club(name) -> str:
     """欄寬放得下的隊名。丹佛金塊維持原名，費城76人顯示成 76人。"""
     text = strip_role(name)
@@ -291,6 +302,15 @@ def display_club(name) -> str:
     if len(text) <= 4:
         return text
     return text[-2:] if len(text) >= 2 else text
+
+
+def header_club(name) -> str:
+    """時段觀察表頭用的簡稱，和重畫時寫入的寫法一致。"""
+    text = strip_role(name)
+    for nick in sorted(PERIOD_NICKNAMES, key=len, reverse=True):
+        if text.endswith(nick):
+            return nick
+    return text
 
 
 def format_archive_title(title) -> str:
@@ -344,6 +364,8 @@ def _slot_for(game_notes, title: str):
 
 
 def lookup_pick(game_notes, title: str, key: str = MINE_KEY) -> str:
+    if isinstance(game_notes, dict):
+        bind_game_notes(game_notes, title)
     slot = _slot_for(game_notes, title)
     if not isinstance(slot, dict):
         return ""
@@ -605,6 +627,11 @@ def label_spread_headers(ws, pick_row: int):
 
 def adopt_game_notes(notes, title):
     """開賽時間改了，標題會變。同一場舊標題裡的三行筆記要接到新標題。"""
+    return bind_game_notes(notes, title)
+
+
+def bind_game_notes(notes, title):
+    """開賽時間改了，標題會變。同一場舊標題裡的筆記和推薦都接到新標題。"""
     if not isinstance(notes, dict) or not title:
         return {}
     slot = notes.get(title)
@@ -618,10 +645,15 @@ def adopt_game_notes(notes, title):
             continue
         if not _same_game(key, teams, _title_key(other), teams_from_title(other)):
             continue
-        for label in NOTE_LABELS:
-            incoming = _note_text(fields.get(label))
-            if not _note_text(slot.get(label)) and incoming:
-                slot[label] = fields.get(label)
+        for label in NOTE_LABELS + (AI_KEY, MINE_KEY, LEGACY_KEY, "預測結果"):
+            incoming = fields.get(label)
+            if label in NOTE_LABELS:
+                if not _note_text(slot.get(label)) and _note_text(incoming):
+                    slot[label] = incoming
+            elif not slot.get(label) and incoming:
+                slot[label] = incoming
+    if slot.get(MINE_KEY) and not slot.get(LEGACY_KEY):
+        slot[LEGACY_KEY] = slot.get(MINE_KEY)
     return slot
 
 
@@ -858,7 +890,7 @@ def separate_diary_thoughts(ws):
 
 
 def restore_period_team_headers(ws):
-    """時段觀察表頭 B 欄是主隊，C 欄是客隊。空白時依場次標題補回。"""
+    """時段觀察表頭 B 欄是主隊，C 欄是客隊。依場次標題寫成固定簡稱。"""
     if ws is None:
         return 0
     fixed = 0
@@ -875,13 +907,13 @@ def restore_period_team_headers(ws):
         for merged in list(ws.merged_cells.ranges):
             if merged.min_row == header and merged.max_row == header and merged.min_col <= 3 and merged.max_col >= 2:
                 ws.unmerge_cells(str(merged))
-        home_text = str(ws.cell(header, 2).value or "").strip()
-        away_text = str(ws.cell(header, 3).value or "").strip()
-        if not home_text:
-            ws.cell(header, 2, f"{display_club(home)}（主）")
+        home_text = f"{header_club(home)}（主）"
+        away_text = header_club(away)
+        if str(ws.cell(header, 2).value or "").strip() != home_text:
+            ws.cell(header, 2, home_text)
             fixed += 1
-        if not away_text:
-            ws.cell(header, 3, display_club(away))
+        if str(ws.cell(header, 3).value or "").strip() != away_text:
+            ws.cell(header, 3, away_text)
             fixed += 1
     return fixed
 
@@ -2599,13 +2631,24 @@ def _note_view_width(ws, note_end):
 
 
 def _period_last_col(ws):
+    """只看到盤口和盤口比對。第 40 欄起是隱藏的圖表數字，不能算進合併範圍。"""
     last = 1
+    limit = PERIOD_HELPER_COL - 1
+    max_col = min(ws.max_column or 1, limit)
     for merged in ws.merged_cells.ranges:
+        if merged.max_col >= PERIOD_HELPER_COL or merged.min_col >= PERIOD_HELPER_COL:
+            continue
         last = max(last, merged.max_col)
-    for row in ws.iter_rows(min_row=1, max_row=ws.max_row or 1, max_col=max(ws.max_column or 1, 1)):
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row or 1, max_col=max_col):
         for cell in row:
             if cell.value not in (None, ""):
                 last = max(last, cell.column)
+    for row in range(1, (ws.max_row or 1) + 1):
+        if str(ws.cell(row, 1).value or "").strip() != "時間":
+            continue
+        for col in range(1, max_col + 1):
+            if str(ws.cell(row, col).value or "").strip() == "盤口比對":
+                last = max(last, col)
     return max(last, 2)
 
 
@@ -2661,7 +2704,7 @@ def repair_period_layout(ws):
             cell.fill = copy(fill)
             cell.font = copy(font)
         ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=last_col)
-        ws.row_dimensions[title_row].height = 28
+        ws.row_dimensions[title_row].height = PERIOD_TITLE_HEIGHT
         header = None
         for row in block[1:]:
             if str(ws.cell(row, 1).value or "").strip() == "時間":
@@ -2713,7 +2756,7 @@ def repair_period_layout(ws):
                     ws.cell(row, col).fill = copy(LABEL_FILL)
                 ws.row_dimensions[row].height = 32
             elif label == "時間":
-                ws.row_dimensions[row].height = 22
+                ws.row_dimensions[row].height = PERIOD_HEADER_HEIGHT
             elif _quote_key(ws.cell(row, 1).value, None):
                 compare_col = None
                 if header:
@@ -2731,7 +2774,7 @@ def repair_period_layout(ws):
                 if compare_col and ws.cell(row, compare_col).value:
                     ws.row_dimensions[row].height = 48
                 else:
-                    ws.row_dimensions[row].height = 22
+                    ws.row_dimensions[row].height = PERIOD_QUOTE_HEIGHT
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
                 ws.row_dimensions[row].height = 48
     restore_period_menus(ws)
@@ -3302,6 +3345,77 @@ def present_newest_first(wb, diary=None):
         if "賽事筆記" in names:
             restore_notes_from_archive(wb["時段觀察"], wb["賽事筆記"])
         restore_period_team_headers(wb["時段觀察"])
+
+
+def update_note_archive(wb, game_notes):
+    """賽事筆記已存在時，只更新同一場的三行筆記，不刪掉整張重寫。"""
+    if not isinstance(game_notes, dict) or "賽事筆記" not in getattr(wb, "sheetnames", []):
+        return False
+    ws = wb["賽事筆記"]
+    header_row, title_col = _archive_layout(ws)
+    if not header_row or not title_col:
+        return False
+    columns = {label: _named_column(ws, header_row, label, create=False) for label in NOTE_LABELS}
+    if not any(columns.values()):
+        return False
+    rows = []
+    for row in range(header_row + 1, (ws.max_row or header_row) + 1):
+        title = str(ws.cell(row, title_col).value or "").strip()
+        if not title:
+            continue
+        rows.append({
+            "row": row,
+            "title": title,
+            "key": _title_key(title),
+            "teams": teams_from_title(title),
+        })
+
+    def find_row(title):
+        key = _title_key(title)
+        teams = teams_from_title(title)
+        hits = [item for item in rows if _same_game(item["key"], item["teams"], key, teams)]
+        if len(hits) == 1:
+            return hits[0]
+        for item in hits:
+            if item["key"] == key:
+                return item
+        if hits:
+            return hits[0]
+        return None
+
+    seen = set()
+    for title, slot in list(game_notes.items()):
+        title_text = str(title or "").strip()
+        if not title_text or "@" not in title_text or not isinstance(slot, dict):
+            continue
+        bind_game_notes(game_notes, title_text)
+        slot = game_notes.get(title_text) or slot
+        marker = (_title_key(title_text), teams_from_title(title_text))
+        if marker in seen:
+            continue
+        seen.add(marker)
+        target = find_row(title_text)
+        if target is None:
+            target_row = (ws.max_row or header_row) + 1
+            shown = format_archive_title(title_text) or title_text
+            ws.cell(target_row, title_col, shown)
+            target = {
+                "row": target_row,
+                "title": shown,
+                "key": _title_key(shown),
+                "teams": teams_from_title(shown),
+            }
+            rows.append(target)
+        for label, col in columns.items():
+            if not col:
+                continue
+            incoming = _note_text(slot.get(label))
+            if not incoming:
+                continue
+            current = _note_text(ws.cell(target["row"], col).value)
+            if current != incoming:
+                ws.cell(target["row"], col, slot.get(label))
+    return True
 
 
 def archive_picks(wb, game_notes, diary=None):

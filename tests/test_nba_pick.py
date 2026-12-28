@@ -1506,7 +1506,7 @@ class NoteDedupeTest(unittest.TestCase):
         quote = title + 2
         self.assertEqual(period.cell(quote, 4).value, "(5-50)0.95")
         self.assertFalse(period.cell(quote, 4).alignment.wrap_text)
-        self.assertEqual(period.row_dimensions[quote].height, 22)
+        self.assertEqual(period.row_dimensions[quote].height, 28)
         pick_row = next(
             row for row in range(title, period.max_row + 1)
             if period.cell(row, 1).value == "賽前預測"
@@ -1752,7 +1752,7 @@ class NoteDedupeTest(unittest.TestCase):
             if period.cell(row, 1).value == "12-24 02:01"
         )
         self.assertEqual(period.cell(quote, 2).value, "61% 386人")
-        self.assertEqual(period.row_dimensions[quote].height, 22)
+        self.assertEqual(period.row_dimensions[quote].height, 28)
         self.assertFalse(period.cell(quote, 2).alignment.wrap_text)
         note = next(
             row for row in range(wizards + 1, period.max_row + 1)
@@ -1932,6 +1932,127 @@ class DiaryColumnTests(unittest.TestCase):
             if "熱火" in str(archive.cell(row, 1).value or "")
         ]
         self.assertIn("熱火戰力完整，看好熱火", kept)
+
+    def test_tipoff_change_keeps_saved_pick(self):
+        old_title = "12-28 07:10  夏洛特黃蜂 @ 邁阿密熱火(主)"
+        new_title = "12-28 07:00  夏洛特黃蜂 @ 邁阿密熱火(主)"
+        notes = {
+            old_title: {"我的推薦": "熱火讓6分", "AI推薦": "熱火讓6分", "賽前想法": "熱火戰力完整，看好熱火"},
+            new_title: {"賽前想法": "", "比賽結果": "", "賽後想法": ""},
+        }
+        self.assertEqual(pick.lookup_pick(notes, new_title, "我的推薦"), "熱火讓6分")
+        self.assertEqual(pick.lookup_pick(notes, new_title, "AI推薦"), "熱火讓6分")
+        self.assertEqual(notes[new_title]["賽前想法"], "熱火戰力完整，看好熱火")
+
+    def test_archive_update_keeps_diary_and_columns(self):
+        wb = self._book()
+        archive = wb["賽事筆記"]
+        before_headers = [archive.cell(1, col).value for col in range(1, 8)]
+        notes = {
+            "12-28 07:00  夏洛特黃蜂 @ 邁阿密熱火(主)": {
+                "賽前想法": "熱火戰力完整，看好熱火",
+                "比賽結果": "",
+                "賽後想法": "",
+            }
+        }
+        self.assertTrue(pick.update_note_archive(wb, notes))
+        self.assertEqual([archive.cell(1, col).value for col in range(1, 8)], before_headers)
+        self.assertEqual(archive["B3"].value, "12/27（日）反向操作，盤口故意營造出不看好的樣子，最後過盤")
+        self.assertEqual(archive["C2"].value, "熱火戰力完整，看好熱火")
+        self.assertEqual(wb.sheetnames.count("賽事筆記"), 1)
+
+    def test_layout_ignores_hidden_chart_columns_and_keeps_rebuild_heights(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-29 09:05  克里夫蘭騎士 @ 波士頓塞爾蒂克(主)"
+        period.merge_cells("A1:AN1")
+        period["A2"] = "時間"
+        period["B2"] = "波士頓塞爾蒂克（主）"
+        period["C2"] = "騎士"
+        period["K2"] = "客獨贏"
+        period.cell(2, 40, "主金流%")
+        period.row_dimensions[1].height = 36
+        period.row_dimensions[2].height = 24
+        period["A3"] = "12-28 19:01"
+        period["B3"] = "53% 56人"
+        period.row_dimensions[3].height = 28
+        period["A4"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        period["B6"] = "看好塞爾蒂克"
+        period["A7"] = "比賽結果"
+        period["A8"] = "賽後想法"
+        pick.repair_period_layout(period)
+        pick.restore_period_team_headers(period)
+        merges = {str(item) for item in period.merged_cells.ranges}
+        self.assertIn("A1:K1", merges)
+        self.assertNotIn("A1:AN1", merges)
+        self.assertEqual(period.row_dimensions[1].height, 36)
+        self.assertEqual(period.row_dimensions[2].height, 24)
+        self.assertEqual(period.row_dimensions[3].height, 28)
+        self.assertEqual(period["B2"].value, "塞爾蒂克（主）")
+        self.assertEqual(period["C2"].value, "騎士")
+        self.assertEqual(pick.header_club("丹佛金塊"), "金塊")
+        self.assertEqual(pick.header_club("波士頓塞爾蒂克"), "塞爾蒂克")
+
+
+class ArchiveReadInstallTests(unittest.TestCase):
+    def test_wrapped_archive_reader_uses_column_names(self):
+        source = '''# -*- coding: utf-8 -*-
+LABELS = ("賽前想法", "比賽結果", "賽後想法")
+
+def _text(value):
+    return "" if value is None else str(value).strip()
+
+def harvest_period_notes(wb):
+    return {}
+
+def read_archive(wb):
+    ws = wb["賽事筆記"]
+    found = {}
+    for row in range(2, ws.max_row + 1):
+        key = _text(ws.cell(row, 1).value)
+        if not key:
+            continue
+        found[key] = {label: _text(ws.cell(row, index).value) for index, label in enumerate(LABELS, start=2)}
+    return found
+
+def merged_game_notes(wb):
+    return read_archive(wb)
+
+def write_game_notes(ws, row, title, game_notes, last_col):
+    return row
+
+def write_game_note_archive(wb, notes):
+    return None
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "nba_game_notes.py").write_text(source, encoding="utf-8")
+            apply.install(root, PICK)
+            sys.path.insert(0, str(root))
+            try:
+                notes = load("nba_game_notes_named_columns", root / "nba_game_notes.py")
+                wb = Workbook()
+                archive = wb.active
+                archive.title = "賽事筆記"
+                headers = ["場次", "每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法"]
+                for col, name in enumerate(headers, 1):
+                    archive.cell(1, col, name)
+                archive["A2"] = "12-28 07:00\n黃蜂@\n熱火（主）"
+                archive["B2"] = "今天先看熱火"
+                archive["C2"] = "熱火戰力完整，看好熱火"
+                archive["E2"] = "客116-主111 客隊贏5"
+                archive["G2"] = "熱火守住了"
+                found = notes.read_archive(wb)
+                fields = found["12-28 07:00\n黃蜂@\n熱火（主）"]
+                self.assertEqual(fields["賽前想法"], "熱火戰力完整，看好熱火")
+                self.assertEqual(fields["比賽結果"], "客116-主111 客隊贏5")
+                self.assertEqual(fields["賽後想法"], "熱火守住了")
+            finally:
+                sys.path.remove(str(root))
+                sys.modules.pop("nba_pick", None)
+                sys.modules.pop("nba_game_notes_named_columns", None)
 
 
 if __name__ == "__main__":
