@@ -1639,6 +1639,45 @@ class NoteDedupeTest(unittest.TestCase):
             "魔術金流70%偏高，讓分一下降的跡象，我覺得暴龍有機會。",
         )
 
+    def test_period_pregame_note_height_fits_18pt_wrap(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-29 07:20 紐奧良鵜鶘 @ 多倫多暴龍(主)"
+        period["A2"] = "時間"
+        period["B2"] = "暴龍（主）"
+        period["C2"] = "鵜鶘"
+        period["K2"] = "客獨贏"
+        period.column_dimensions["B"].width = 16
+        period.column_dimensions["C"].width = 14
+        period.column_dimensions["D"].width = 10
+        period.column_dimensions["E"].width = 10
+        period["A3"] = "12-28 12:01"
+        period["A4"] = "賽前預測"
+        period["A6"] = "賽前想法"
+        thought = "鵜鶘弱但是無傷兵，暴龍中傷兵多，綜合起來差不多，最近無傷兵的反而輪，但是今天遭到主場，暴龍傷兵較多。"
+        period["B6"] = thought
+        period["A7"] = "比賽結果"
+        period["A8"] = "賽後想法"
+
+        pick.order_period_sheet(period)
+
+        note = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前想法"
+        )
+        body = period.cell(note, 2)
+        scaled = pick._thought_view_width(period, 5)
+        unscaled = pick._note_view_width(period, 5)
+        needed = pick._needed_height(body, scaled)
+        old = pick._needed_height(body, unscaled)
+        self.assertEqual(body.font.size, 18)
+        self.assertEqual(body.value, thought)
+        self.assertLess(scaled, unscaled)
+        self.assertGreater(needed, old)
+        self.assertGreaterEqual(period.row_dimensions[note].height, needed)
+        self.assertGreater(period.row_dimensions[note].height, old)
+
     def test_period_merge_writes_through_stale_quote_merge(self):
         wb = Workbook()
         period = wb.active
