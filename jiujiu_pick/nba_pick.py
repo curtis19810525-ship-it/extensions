@@ -36,6 +36,9 @@ HEADER_LABELS = (
 
 LABEL_FONT = Font(bold=True, size=14, color="1F4E79")
 VALUE_FONT = Font(size=16, color="000000")
+MINE_LABEL_FONT = Font(bold=True, size=16, color="1F4E79")
+MINE_VALUE_FONT = Font(size=18, color="000000")
+MINE_PICK_COL = 5
 LABEL_FILL = PatternFill(fill_type="solid", fgColor="DDEBF7")
 SUCCESS_FILL = PatternFill(fill_type="solid", fgColor="C6EFCE")
 SUCCESS_FONT = Font(bold=True, size=16, color="006100")
@@ -519,9 +522,25 @@ def _add_menu(ws, cell, options):
     check.add(cell)
 
 
+def style_mine_pick(ws):
+    """時段觀察的「我的推薦」置中，字比其他預測欄大一點。"""
+    if ws is None:
+        return
+    for block in _iter_game_blocks(ws):
+        header = _block_label_row(block, ws, PICK_LABEL)
+        if header is None:
+            continue
+        label = ws.cell(header, MINE_PICK_COL)
+        label.font = copy(MINE_LABEL_FONT)
+        label.alignment = copy(CENTER)
+        value = ws.cell(header + 1, MINE_PICK_COL)
+        value.font = copy(MINE_VALUE_FONT)
+        value.alignment = copy(CENTER)
+
+
 def _write_side(ws, row, pick_col, saved, graded, options):
     pick_cell = ws.cell(row, pick_col, saved or None)
-    pick_cell.font = VALUE_FONT
+    pick_cell.font = MINE_VALUE_FONT if pick_col == MINE_PICK_COL else VALUE_FONT
     pick_cell.fill = PatternFill(fill_type=None)
     _apply_border(pick_cell)
     margin_cell = ws.cell(row, pick_col + 1)
@@ -725,6 +744,7 @@ def render_pick(ws, title, row, game_notes, last_col=None):
             remember_pick(game_notes, title, saved, key)
         if graded:
             remember_verdict(game_notes, title, graded["d"], key)
+    style_mine_pick(ws)
     return value_row + 1
 
 
@@ -2778,6 +2798,7 @@ def repair_period_layout(ws):
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
                 ws.row_dimensions[row].height = 48
     restore_period_menus(ws)
+    style_mine_pick(ws)
 
 
 def restore_period_menus(ws):
