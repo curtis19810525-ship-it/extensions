@@ -968,7 +968,15 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(period["E6"].value, "金塊讓8分+50")
         self.assertEqual(body("夏洛特黃蜂", "賽前想法"), celtics)
         self.assertFalse(body("夏洛特黃蜂", "賽後想法"))
-        self.assertEqual(period["E14"].value, "黃蜂受讓12分贏50")
+        hornets = next(
+            row for row in range(1, period.max_row + 1)
+            if "夏洛特黃蜂" in str(period.cell(row, 1).value or "")
+        )
+        pick_row = next(
+            row for row in range(hornets + 1, period.max_row + 1)
+            if period.cell(row, 5).value == "我的推薦"
+        )
+        self.assertEqual(period.cell(pick_row + 1, 5).value, "黃蜂受讓12分贏50")
         self.assertEqual(body("達拉斯獨行俠", "賽前想法"), "覺得獨行俠有機會")
         self.assertEqual(body("達拉斯獨行俠", "賽後想法"), "獨行俠受讓2分贏75")
 
@@ -2064,6 +2072,65 @@ def write_game_note_archive(wb, notes):
                 sys.path.remove(str(root))
                 sys.modules.pop("nba_pick", None)
                 sys.modules.pop("nba_game_notes_named_columns", None)
+
+
+class CompactBlankRowsTests(unittest.TestCase):
+    def test_blank_rows_between_games_are_removed_but_quote_time_stays(self):
+        from openpyxl.chart import LineChart, Reference
+
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-29 11:35 明尼蘇達灰狼 @ 丹佛金塊(主)"
+        period["A2"] = "時間"
+        period["B2"] = "金塊（主）"
+        period["C2"] = "灰狼"
+        period["K2"] = "客獨贏"
+        period["A3"] = "12-28 12:01"
+        period["A4"] = "12-28 18:01"
+        period["B4"] = "50% 21人"
+        period["C4"] = "50% 21人"
+        period["A5"] = "賽前預測"
+        period["A7"] = "賽前想法"
+        period["A8"] = "比賽結果"
+        period["A9"] = "賽後想法"
+        for row in range(10, 20):
+            period.row_dimensions[row].height = 28
+        period["A20"] = "12-28 04:40 奧克拉荷馬雷霆 @ 休士頓火箭(主)"
+        period["A21"] = "時間"
+        period["B21"] = "火箭（主）"
+        period["C21"] = "雷霆"
+        period["A22"] = "12-28 19:01"
+        period["B22"] = "55% 42人"
+        period["A23"] = "賽前預測"
+        period["A25"] = "賽前想法"
+        period["A26"] = "比賽結果"
+        period["A27"] = "賽後想法"
+        chart = LineChart()
+        chart.add_data(Reference(period, min_col=2, min_row=21, max_row=22))
+        period.add_chart(chart, "M20")
+
+        pick.order_period_sheet(period)
+
+        titles = [
+            row for row in range(1, period.max_row + 1)
+            if pick._title_key(period.cell(row, 1).value)
+        ]
+        self.assertEqual(len(titles), 2)
+        second = titles[1]
+        after = next(
+            row for row in range(titles[0], second)
+            if period.cell(row, 1).value == "賽後想法"
+        )
+        gap = list(range(after + 1, second))
+        self.assertEqual(gap, [])
+        quote = next(
+            row for row in range(titles[0], second)
+            if period.cell(row, 1).value == "12-28 12:01"
+        )
+        self.assertEqual(period.cell(quote, 1).value, "12-28 12:01")
+        anchor_row = pick._chart_anchor_row(period._charts[0])
+        self.assertEqual(anchor_row, second)
 
 
 if __name__ == "__main__":
