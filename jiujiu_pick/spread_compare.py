@@ -2,7 +2,7 @@
 """盤口累積與盤口比對。
 
 每次抓盤後讀「時段觀察」裡出現過的讓分 A、B、C 和獨贏，寫進「盤口累積」。
-同一場、同一組盤口只留一列。比賽結束後補上比分，並依過、倒、走結算。
+同一場、同一組盤口只留一列。比賽結束後補上比分，並依過、倒、走與成數結算。
 「盤口比對」只放時段觀察目前的場次，用累積表查出 B、C、獨贏的歷史結果。
 """
 
@@ -150,27 +150,36 @@ def odds_key(value) -> str:
 
 
 def settle_spread(quote, favorite_margin) -> str:
-    """讓分方淨勝 favorite_margin 分時，這個讓分是過、倒還是走。"""
+    """讓分方淨勝 favorite_margin 分時，這個讓分是過、倒、走，或剛好打平的成數。"""
     parsed = parse_quote(quote) if not isinstance(quote, dict) else quote
     if not parsed or favorite_margin is None:
         return ""
     margin = float(favorite_margin)
     points = float(parsed["points"])
     suffix = parsed["suffix"]
-    # 盤口寫在讓分方那一欄。+25/+50/+75 在剛好打平或讓分方贏得更多時，結果和 -25 相反。
-    if suffix.startswith("+"):
-        if margin > points + 1e-9:
-            return "倒"
-        return "過"
+    # 盤口寫在讓分方那一欄。贏超過球頭全贏，贏得比較少全輸。
+    # 剛好贏到球頭時，+25 是過25%，-25 是倒25%；+50、-50、+75、-75 同樣處理。
     if margin > points + 1e-9:
         return "過"
     if margin < points - 1e-9:
         return "倒"
+    if suffix.startswith("+"):
+        return f"過{suffix[1:]}%"
     if suffix.startswith("-"):
-        return "倒"
+        return f"倒{suffix[1:]}%"
     if abs(points - round(points)) < 1e-9:
         return "走"
     return "倒"
+
+
+def is_cover(result) -> bool:
+    text = _text(result)
+    return text == "過" or text.startswith("過")
+
+
+def is_miss(result) -> bool:
+    text = _text(result)
+    return text == "倒" or text.startswith("倒")
 
 
 def favorite_margin(away_score, home_score, favorite_side: str):
@@ -494,12 +503,33 @@ def _match_note_score(game, note_scores: dict):
     return None, None
 
 
+ARCHIVE_HEADER_ALIASES = {
+    "讓分方": ("讓分方", "讓分客"),
+    "A結算": ("A結算", "A結果"),
+    "B結算": ("B結算", "B結果"),
+    "C結算": ("C結算", "C結果"),
+}
+
+
+def _sheet_headers(ws, headers):
+    """重算時保留活頁簿上已在用的欄名，例如讓分客、A結果。"""
+    if ws is None:
+        return list(headers)
+    kept = []
+    for col, header in enumerate(headers, 1):
+        current = _text(ws.cell(1, col).value)
+        aliases = ARCHIVE_HEADER_ALIASES.get(header, (header,))
+        kept.append(current if current in aliases else header)
+    return kept
+
+
 def _ensure_sheet(wb, name, headers):
     if name in wb.sheetnames:
         ws = wb[name]
     else:
         ws = wb.create_sheet(name)
-    for col, header in enumerate(headers, 1):
+    labels = _sheet_headers(ws, headers)
+    for col, header in enumerate(labels, 1):
         cell = ws.cell(1, col, header)
         cell.fill = HEADER_FILL
         cell.font = HEADER_FONT
@@ -651,6 +681,8 @@ def _cover_text(item, field: str) -> str:
         return f"{_favorite_name(item)}過盤"
     if result == "倒":
         return f"{_other_name(item)}過盤"
+    if is_cover(result) or is_miss(result):
+        return f"{_favorite_name(item)}{result}"
     return ""
 
 
@@ -744,8 +776,8 @@ def compare_game(game, latest, archive) -> dict:
     b_rows, c_rows, ml_rows = compare_sources(game, latest, archive)
 
     def count_spread(rows, field):
-        covers = sum(1 for item in rows if item.get(field) == "過")
-        misses = sum(1 for item in rows if item.get(field) == "倒")
+        covers = sum(1 for item in rows if is_cover(item.get(field)))
+        misses = sum(1 for item in rows if is_miss(item.get(field)))
         return covers, misses
 
     b_covers, b_misses = count_spread(b_rows, "B結算")
@@ -882,7 +914,7 @@ def update_wb(wb) -> dict:
     _widths(
         archive_ws,
         ARCHIVE_HEADERS,
-        (16, 10, 10, 8, 16, 16, 16, 16, 16, 10, 10, 8, 8, 8, 8, 8, 8),
+        (16, 10, 10, 8, 16, 16, 16, 16, 16, 10, 10, 8, 8, 10, 10, 10, 8),
     )
 
     compare_ws = _ensure_sheet(wb, SHEET_COMPARE, COMPARE_HEADERS)
