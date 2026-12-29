@@ -208,7 +208,8 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertIn("B ", period.cell(3, 12).value)
             self.assertEqual(period.cell(3, 12).value, period.cell(4, 12).value)
             self.assertTrue(period.cell(3, 12).alignment.wrap_text)
-            self.assertEqual(period.row_dimensions[3].height, 48)
+            self.assertEqual(period.row_dimensions[3].height, 72)
+            self.assertEqual(period.cell(3, 12).font.size, 16)
         finally:
             os.unlink(handle.name)
 
@@ -558,11 +559,11 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(period.cell(2, 12).value, "讓分方")
             self.assertEqual(period.cell(2, 13).value, "受讓方")
             self.assertIn("B ", period.cell(3, 13).value)
-            self.assertEqual(period._charts[0].anchor._from.col, 13)
+            self.assertEqual(period._charts[0].anchor._from.col, 15)
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 1)
             saved = load_workbook(handle.name)
-            self.assertEqual(saved["時段觀察"]._charts[0].anchor._from.col, 13)
+            self.assertEqual(saved["時段觀察"]._charts[0].anchor._from.col, 15)
             archive = saved["盤口累積"]
             headers = [archive.cell(1, col).value for col in range(1, 22)]
             filled = None

@@ -26,8 +26,10 @@ PERIOD_COMPARE_HEADER = "盤口比對"
 PERIOD_FAVORITE_HEADER = "讓分方"
 PERIOD_DOG_HEADER = "受讓方"
 PERIOD_COMPARE_HEADERS = (PERIOD_COMPARE_HEADER, PERIOD_FAVORITE_HEADER, PERIOD_DOG_HEADER)
-PERIOD_COMPARE_WIDTH = 32
-PERIOD_COMPARE_HEIGHT = 48
+PERIOD_COMPARE_WIDTH = 54
+PERIOD_COMPARE_HEIGHT = 72
+PERIOD_COMPARE_FONT_SIZE = 16
+PERIOD_CHART_GAP = 2
 
 ARCHIVE_HEADERS = (
     "開賽",
@@ -90,6 +92,8 @@ STOP_LABELS = {
 HEADER_FILL = PatternFill("solid", fgColor="1F4E79")
 HEADER_FONT = Font(name="Microsoft JhengHei", bold=True, color="FFFFFF", size=11)
 BODY_FONT = Font(name="Microsoft JhengHei", size=11)
+COMPARE_FONT = Font(name="Microsoft JhengHei", size=PERIOD_COMPARE_FONT_SIZE)
+COMPARE_HEADER_FONT = Font(name="Microsoft JhengHei", bold=True, size=PERIOD_COMPARE_FONT_SIZE)
 THIN = Border(
     left=Side(style="thin", color="B0B0B0"),
     right=Side(style="thin", color="B0B0B0"),
@@ -1333,7 +1337,7 @@ def _shift_charts_after(ws, first_col) -> None:
 def _write_compare_cell(ws, row, col, text, comment_text, author):
     body_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
     cell = ws.cell(row, col, text)
-    cell.font = BODY_FONT
+    cell.font = COMPARE_FONT
     cell.alignment = body_align
     cell.border = THIN
     comment = Comment(comment_text, author)
@@ -1350,7 +1354,7 @@ def write_period_compares(ws, games, archive) -> int:
     _clear_misplaced_compare(ws, dog_col)
     for target in (col, dog_col):
         ws.column_dimensions[get_column_letter(target)].width = PERIOD_COMPARE_WIDTH
-    _shift_charts_after(ws, dog_col + 1)
+    _shift_charts_after(ws, dog_col + 1 + PERIOD_CHART_GAP)
     written = 0
     header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for game in games:
@@ -1358,7 +1362,7 @@ def write_period_compares(ws, games, archive) -> int:
         if header_row:
             for target, title in ((col, PERIOD_FAVORITE_HEADER), (dog_col, PERIOD_DOG_HEADER)):
                 header = ws.cell(header_row, target, title)
-                header.font = Font(name="Microsoft JhengHei", bold=True, size=11)
+                header.font = COMPARE_HEADER_FONT
                 header.alignment = header_align
                 header.border = THIN
         for quote in game.get("quotes") or []:
