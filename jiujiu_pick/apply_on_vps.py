@@ -14,12 +14,34 @@ WRAPPER = '''
 # nba_pick_installed
 # pick_two_rows
 # diary_keep
+# notes_stable
 import nba_pick as _nba_pick
 
 _nba_pick_orig_write = write_game_notes
 _nba_pick_orig_merge = merged_game_notes
 _nba_pick_orig_archive = write_game_note_archive
+_nba_pick_orig_read_archive = globals().get("read_archive")
 _NBA_PICK_KEYS = ("賽前預測", "AI推薦", "我的推薦")
+
+
+def read_archive(wb):
+    """依欄名讀賽事筆記。每日心得在第 2 欄時，不能再把第 2 欄當成賽前想法。"""
+    found = {}
+    diary = {}
+    try:
+        if wb is not None and "賽事筆記" in getattr(wb, "sheetnames", []):
+            diary = _nba_pick.capture_diary(wb["賽事筆記"])
+    except Exception:
+        diary = {}
+    try:
+        games = _nba_pick.read_archive_notes(wb, diary)
+    except Exception:
+        if _nba_pick_orig_read_archive is None:
+            return found
+        return _nba_pick_orig_read_archive(wb)
+    for game in games:
+        found[game["title"]] = dict(game.get("fields") or {})
+    return found
 
 
 def _nba_pick_pop(game_notes):
@@ -63,6 +85,11 @@ def write_game_notes(*args, **kwargs):
     else:
         row = kwargs.get("row")
         title = second if second is not None else kwargs.get("title")
+    try:
+        if isinstance(game_notes, dict) and title:
+            _nba_pick.bind_game_notes(game_notes, title)
+    except Exception as exc:
+        print(f"同一場筆記接回略過：{exc}")
     call_args = list(args)
     call_kwargs = dict(kwargs)
     if isinstance(row, int):
@@ -104,8 +131,15 @@ def write_game_note_archive(*args, **kwargs):
     except Exception as exc:
         print(f"每日心得讀取略過：{exc}")
     saved = _nba_pick_pop(game_notes)
+    updated = False
     try:
-        result = _nba_pick_orig_archive(*args, **kwargs)
+        if wb is not None and isinstance(game_notes, dict):
+            updated = _nba_pick.update_note_archive(wb, game_notes)
+    except Exception as exc:
+        print(f"賽事筆記就地更新略過：{exc}")
+        updated = False
+    try:
+        result = None if updated else _nba_pick_orig_archive(*args, **kwargs)
     finally:
         _nba_pick_put(game_notes, saved)
     try:
@@ -161,9 +195,17 @@ def install(root: Path, module_source: Path) -> str:
         head = text.split("# " + MARKER, 1)[0].rstrip()
         notes.write_text(head + "\n\n" + WRAPPER.lstrip("\n"), encoding="utf-8")
         print(f"已讓每日心得在更新時保留，備份 {backup.name}")
+    elif "notes_stable" not in text:
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        backup = notes.with_name(f"nba_game_notes.py.bak-pick-{stamp}")
+        shutil.copy2(notes, backup)
+        head = text.split("# " + MARKER, 1)[0].rstrip()
+        notes.write_text(head + "\n\n" + WRAPPER.lstrip("\n"), encoding="utf-8")
+        print(f"已改成依欄名讀取並就地更新賽事筆記，備份 {backup.name}")
     else:
         print("賽前預測已經掛過，只更新 nba_pick.py")
     _widen_period_block(root)
+    _align_period_nicknames(root)
     try:
         py = python_for(root)
         subprocess.check_call([py, "-m", "py_compile", str(dest), str(notes)])
@@ -177,6 +219,19 @@ def install(root: Path, module_source: Path) -> str:
             shutil.copy2(backup, notes)
         raise
     return py
+
+
+def _align_period_nicknames(root: Path):
+    path = root / "period_sheet.py"
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    old = '"賽爾提克", "塞爾提克", "籃網"'
+    new = '"塞爾蒂克", "賽爾蒂克", "賽爾提克", "塞爾提克", "籃網"'
+    if new in text or old not in text:
+        return
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    print("已補上塞爾蒂克的表頭簡稱")
 
 
 def _widen_period_block(root: Path):
