@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
@@ -1374,6 +1375,54 @@ def _write_compare_cell(ws, row, col, text, comment_text, author):
     cell.comment = comment
 
 
+def _text_units(text) -> int:
+    units = 0
+    for char in str(text or ""):
+        units += 2 if ord(char) > 0x2E80 else 1
+    return units
+
+
+def _wrapped_lines(text, width: float) -> int:
+    usable = max(4.0, float(width) - 1.0)
+    raw = "" if text is None else str(text).replace("\r\n", "\n")
+    if not raw.strip():
+        return 1
+    lines = 0
+    for para in raw.split("\n"):
+        units = _text_units(para)
+        lines += 1 if units == 0 else max(1, math.ceil(units / usable))
+    return lines
+
+
+def fit_thought_rows(ws) -> int:
+    """賽前想法是 18 級字。列高不夠時，手機上會裁掉最後一行。"""
+    fitted = 0
+    width = 0.0
+    for col in range(2, 6):
+        letter = get_column_letter(col)
+        current = ws.column_dimensions[letter].width
+        width += float(current) if isinstance(current, (int, float)) and current > 0 else 8.43
+    view_width = max(width, 12.0) * 11.0 / 18.0
+    for row in range(1, (ws.max_row or 1) + 1):
+        if _text(ws.cell(row, 1).value) != "賽前想法":
+            continue
+        body = ws.cell(row, 2)
+        text = _text(body.value)
+        if not text:
+            continue
+        body.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        body.font = Font(name="Microsoft JhengHei", size=18)
+        lines = _wrapped_lines(text, view_width)
+        if lines >= 2:
+            lines += 1
+        height = max(36, min(409, lines * 22 + 4))
+        current = ws.row_dimensions[row].height
+        if not isinstance(current, (int, float)) or current < height:
+            ws.row_dimensions[row].height = height
+            fitted += 1
+    return fitted
+
+
 def write_period_compares(ws, games, archive) -> int:
     """每一列盤口用自己的球頭和水位查歷史。讓分方寫在右側，受讓方再右一欄。"""
     col = _period_compare_column(ws)
@@ -1467,6 +1516,7 @@ def update_wb(wb) -> dict:
     if names.index(SHEET_COMPARE) > names.index(SHEET_ARCHIVE):
         wb.move_sheet(SHEET_COMPARE, offset=names.index(SHEET_ARCHIVE) - names.index(SHEET_COMPARE))
 
+    fit_thought_rows(wb[SHEET_PERIOD])
     period_rows = write_period_compares(wb[SHEET_PERIOD], games, archive)
     chart_cols = sorted({
         _chart_anchor_col(chart)

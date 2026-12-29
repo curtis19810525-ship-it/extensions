@@ -356,6 +356,23 @@ class SpreadCompareTest(unittest.TestCase):
             "B 1過/0倒，100%，推薦\nC 尚無紀錄\n獨贏 A 1過/0倒，獨贏 1贏/0輸",
         )
 
+    def test_pregame_thought_row_grows_to_show_last_line(self):
+        from jiujiu_pick.spread_compare import fit_thought_rows
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        for col, width in (("B", 15), ("C", 13), ("D", 14), ("E", 12)):
+            ws.column_dimensions[col].width = width
+        ws["A1"] = "賽前想法"
+        ws["B1"] = "黃蜂戰力較佳魔術傷兵較多，黃蜂連勝讓1-25降至1+50不合理，所以我看好魔術"
+        ws.row_dimensions[1].height = 36
+        fitted = fit_thought_rows(ws)
+        self.assertEqual(fitted, 1)
+        self.assertGreater(ws.row_dimensions[1].height, 36)
+        self.assertTrue(ws["B1"].alignment.wrap_text)
+        self.assertEqual(ws["B1"].font.size, 18)
+
     def test_empty_history_label(self):
         self.assertEqual(format_spread_compare(0, 0, 0.925), "尚無紀錄")
         self.assertEqual(format_moneyline_compare(0, 0, 0, 0), "尚無紀錄")
