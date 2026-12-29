@@ -21,7 +21,11 @@ SHEET_PERIOD = "時段觀察"
 SHEET_NOTES = "賽事筆記"
 SHEET_ARCHIVE = "盤口累積"
 SHEET_COMPARE = "盤口比對"
+SHEET_SNAPSHOT = "NBA快照"
 PERIOD_COMPARE_HEADER = "盤口比對"
+PERIOD_FAVORITE_HEADER = "讓分方"
+PERIOD_DOG_HEADER = "受讓方"
+PERIOD_COMPARE_HEADERS = (PERIOD_COMPARE_HEADER, PERIOD_FAVORITE_HEADER, PERIOD_DOG_HEADER)
 PERIOD_COMPARE_WIDTH = 32
 PERIOD_COMPARE_HEIGHT = 48
 
@@ -35,6 +39,10 @@ ARCHIVE_HEADERS = (
     "讓分A",
     "讓分B",
     "讓分C",
+    "A受讓",
+    "B受讓",
+    "C受讓",
+    "受讓方獨贏",
     "獨贏客",
     "獨贏主",
     "客分",
@@ -44,6 +52,7 @@ ARCHIVE_HEADERS = (
     "C結算",
     "獨贏",
 )
+RECEIVE_FIELDS = ("A受讓", "B受讓", "C受讓", "受讓方獨贏")
 COMPARE_HEADERS = (
     "開賽",
     "客隊",
@@ -149,6 +158,41 @@ def odds_key(value) -> str:
     return f"{number:.3f}".rstrip("0").rstrip(".")
 
 
+def reverse_suffix(suffix: str) -> str:
+    if suffix.startswith("+"):
+        return "-" + suffix[1:]
+    if suffix.startswith("-"):
+        return "+" + suffix[1:]
+    return ""
+
+
+def reverse_spread_key(value) -> str:
+    """讓分 (7+75) 的受讓盤是 (+7-75)。分數與成數都要反過來。"""
+    parsed = parse_quote(value)
+    if not parsed:
+        text = normalize_quote(value)
+        if text and not text.startswith("("):
+            parsed = parse_quote(f"({text})")
+    if not parsed:
+        return ""
+    return f"(+{_fmt_points(parsed['points'])}{reverse_suffix(parsed['suffix'])})"
+
+
+def dog_quote(favorite_quote, dog_odds) -> str:
+    key = reverse_spread_key(favorite_quote)
+    if not key:
+        return ""
+    odds = odds_key(dog_odds)
+    return f"{key}{odds}" if odds else key
+
+
+def dog_spread_key(value) -> str:
+    parsed = parse_quote(value)
+    if parsed:
+        return parsed["spread_key"]
+    return reverse_spread_key(value)
+
+
 def settle_spread(quote, favorite_margin) -> str:
     """讓分方淨勝 favorite_margin 分時，這個讓分是過、倒、走，或剛好打平的成數。"""
     parsed = parse_quote(quote) if not isinstance(quote, dict) else quote
@@ -251,6 +295,14 @@ def line_key(row: dict) -> tuple:
     )
 
 
+def dog_line_key(row: dict) -> tuple:
+    return tuple(normalize_quote(row.get(field)) for field in RECEIVE_FIELDS)
+
+
+def favorite_line_key(row: dict) -> tuple:
+    return line_key(row)
+
+
 def _header_book(header: str):
     text = _text(header)
     if "獨贏" in text:
@@ -343,8 +395,29 @@ def _teams_from_block(title: str, headers: dict) -> tuple[str, str, str]:
     return away, home, side
 
 
+def _receiving_book(header: str):
+    text = _text(header)
+    if "受讓C" in text:
+        return "C"
+    if "受讓B" in text:
+        return "B"
+    if "受讓" in text:
+        return "A"
+    return None
+
+
 def _quote_from_row(ws, row, columns) -> dict:
-    found = {"讓分A": "", "讓分B": "", "讓分C": "", "獨贏客": "", "獨贏主": ""}
+    found = {
+        "讓分A": "",
+        "讓分B": "",
+        "讓分C": "",
+        "獨贏客": "",
+        "獨贏主": "",
+        "A受讓": "",
+        "B受讓": "",
+        "C受讓": "",
+        "受讓方獨贏": "",
+    }
     for book, col in columns.get("spread", {}).items():
         raw = ws.cell(row, col).value
         if parse_quote(raw):
@@ -357,15 +430,33 @@ def _quote_from_row(ws, row, columns) -> dict:
         if odds is None:
             continue
         found["獨贏客" if side == "客" else "獨贏主"] = odds_key(odds)
+    dog_odds = {}
+    for book, col in columns.get("recv", {}).items():
+        odds = parse_odds(ws.cell(row, col).value)
+        if odds is not None:
+            dog_odds[book] = odds
+    found["A受讓"] = dog_quote(found["讓分A"], dog_odds.get("A"))
+    found["B受讓"] = dog_quote(found["讓分B"], dog_odds.get("B"))
+    found["C受讓"] = dog_quote(found["讓分C"], dog_odds.get("C"))
+    side = columns.get("favorite_side") or ""
+    if side == "客":
+        found["受讓方獨贏"] = found["獨贏主"]
+    elif side == "主":
+        found["受讓方獨贏"] = found["獨贏客"]
     return found
 
 
-def _columns_from_header(ws, header_row, away, home) -> dict:
+def _columns_from_header(ws, header_row, away, home, favorite_side="") -> dict:
     spread = {}
+    recv = {}
     ml = []
     last_col = ws.max_column or 1
     for col in range(1, last_col + 1):
         header = _text(ws.cell(header_row, col).value)
+        recv_book = _receiving_book(header)
+        if recv_book and recv_book not in recv:
+            recv[recv_book] = col
+            continue
         book = _header_book(header)
         if book in ("A", "B", "C") and book not in spread:
             spread[book] = col
@@ -375,7 +466,7 @@ def _columns_from_header(ws, header_row, away, home) -> dict:
                 ml.append(("主", col))
             else:
                 ml.append(("客", col))
-    return {"spread": spread, "ml": ml}
+    return {"spread": spread, "recv": recv, "ml": ml, "favorite_side": favorite_side}
 
 
 def read_period_games(ws) -> list[dict]:
@@ -394,7 +485,7 @@ def read_period_games(ws) -> list[dict]:
             if _text(ws.cell(header_row, col).value)
         }
         away, home, favorite_side = _teams_from_block(title, headers)
-        columns = _columns_from_header(ws, header_row, away, home)
+        columns = _columns_from_header(ws, header_row, away, home, favorite_side)
         quotes = []
         result = ""
         cursor = header_row + 1
@@ -515,11 +606,15 @@ def _sheet_headers(ws, headers):
     """重算時保留活頁簿上已在用的欄名，例如讓分客、A結果。"""
     if ws is None:
         return list(headers)
+    present = {
+        _text(ws.cell(1, col).value)
+        for col in range(1, (ws.max_column or 1) + 1)
+        if _text(ws.cell(1, col).value)
+    }
     kept = []
-    for col, header in enumerate(headers, 1):
-        current = _text(ws.cell(1, col).value)
+    for header in headers:
         aliases = ARCHIVE_HEADER_ALIASES.get(header, (header,))
-        kept.append(current if current in aliases else header)
+        kept.append(next((alias for alias in aliases if alias in present), header))
     return kept
 
 
@@ -541,15 +636,31 @@ def _ensure_sheet(wb, name, headers):
     return ws
 
 
+def _archive_alias_map():
+    mapping = {}
+    for canon, aliases in ARCHIVE_HEADER_ALIASES.items():
+        for alias in aliases:
+            mapping[alias] = canon
+    return mapping
+
+
 def _read_archive(ws) -> list[dict]:
     rows = []
-    headers = [_text(ws.cell(1, col).value) for col in range(1, len(ARCHIVE_HEADERS) + 1)]
-    if headers[:3] != ["開賽", "客隊", "主隊"]:
+    alias_map = _archive_alias_map()
+    header_map = {}
+    for col in range(1, (ws.max_column or 1) + 1):
+        name = _text(ws.cell(1, col).value)
+        if name:
+            header_map[col] = alias_map.get(name, name)
+    names = set(header_map.values())
+    if not {"開賽", "客隊", "主隊"} <= names:
         return rows
     for row in range(2, (ws.max_row or 1) + 1):
-        item = {}
+        item = {header: "" for header in ARCHIVE_HEADERS}
         empty = True
-        for col, header in enumerate(ARCHIVE_HEADERS, 1):
+        for col, header in header_map.items():
+            if header not in item:
+                continue
             value = ws.cell(row, col).value
             item[header] = value if value is not None else ""
             if value not in (None, ""):
@@ -581,11 +692,40 @@ def _settle_row(item):
     item["獨贏"] = moneyline_result(away_score, home_score, side)
 
 
+def _fill_receive(target, source):
+    for field in RECEIVE_FIELDS:
+        incoming = source.get(field)
+        if not incoming:
+            continue
+        current = target.get(field)
+        if not current or (not odds_key(current) and odds_key(incoming)):
+            target[field] = incoming
+
+
+def _same_receive(left, right) -> bool:
+    for field in RECEIVE_FIELDS:
+        left_odds = odds_key(left.get(field))
+        right_odds = odds_key(right.get(field))
+        if left_odds and right_odds and left_odds != right_odds:
+            return False
+        if field == "受讓方獨贏":
+            continue
+        left_key = dog_spread_key(left.get(field))
+        right_key = dog_spread_key(right.get(field))
+        if left_key and right_key and left_key != right_key:
+            return False
+    return True
+
+
 def accumulate(existing: list[dict], games: list[dict], note_scores: dict) -> list[dict]:
     index = {}
     rows = []
     for item in existing:
-        key = (game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))), line_key(item))
+        key = (
+            game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))),
+            line_key(item),
+            dog_line_key(item),
+        )
         index[key] = item
         rows.append(item)
 
@@ -594,13 +734,24 @@ def accumulate(existing: list[dict], games: list[dict], note_scores: dict) -> li
         for quote in game["quotes"]:
             if not quote.get("讓分A"):
                 continue
-            item_key = (gkey, line_key(quote))
             seen = quote.get("時間") or game["開賽"]
-            if item_key in index:
-                current = index[item_key]
+            item_key = (gkey, line_key(quote), dog_line_key(quote))
+            current = index.get(item_key)
+            if current is None:
+                for item in rows:
+                    if game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))) != gkey:
+                        continue
+                    if line_key(item) != line_key(quote):
+                        continue
+                    if _same_receive(item, quote):
+                        current = item
+                        break
+            if current is not None:
                 current["最後出現"] = seen
                 if not current.get("第一次出現"):
                     current["第一次出現"] = seen
+                _fill_receive(current, quote)
+                index[(gkey, line_key(current), dog_line_key(current))] = current
                 continue
             item = {
                 "開賽": game["開賽"],
@@ -612,6 +763,10 @@ def accumulate(existing: list[dict], games: list[dict], note_scores: dict) -> li
                 "讓分A": quote.get("讓分A", ""),
                 "讓分B": quote.get("讓分B", ""),
                 "讓分C": quote.get("讓分C", ""),
+                "A受讓": quote.get("A受讓", ""),
+                "B受讓": quote.get("B受讓", ""),
+                "C受讓": quote.get("C受讓", ""),
+                "受讓方獨贏": quote.get("受讓方獨贏", ""),
                 "獨贏客": quote.get("獨贏客", ""),
                 "獨贏主": quote.get("獨贏主", ""),
                 "客分": "",
@@ -695,32 +850,72 @@ def _moneyline_winner(item) -> str:
     return ""
 
 
-def format_source_line(item, book: str) -> str:
+def format_source_line(item, book: str, dog=False) -> str:
     """一場歷史比賽：時間、比分、A 盤、該組盤口、誰過盤、誰獨贏。"""
     favorite = _favorite_name(item)
-    parts = [
-        _text(item.get("開賽")),
-        f"{_text(item.get('客隊'))}{item.get('客分')}",
-        f"{_text(item.get('主隊'))}{item.get('主分')}",
-        f"a盤{favorite}讓{_show_quote(item.get('讓分A'))}",
-    ]
+    dog_name = _other_name(item)
+    if dog:
+        parts = [
+            _text(item.get("開賽")),
+            f"{_text(item.get('客隊'))}{item.get('客分')}",
+            f"{_text(item.get('主隊'))}{item.get('主分')}",
+            f"a盤{dog_name}受{_show_quote(item.get('A受讓'))}",
+        ]
+    else:
+        parts = [
+            _text(item.get("開賽")),
+            f"{_text(item.get('客隊'))}{item.get('客分')}",
+            f"{_text(item.get('主隊'))}{item.get('主分')}",
+            f"a盤{favorite}讓{_show_quote(item.get('讓分A'))}",
+        ]
     if book == "B":
-        parts.append(f"b盤{_show_quote(item.get('讓分B'))}")
+        parts.append(f"b盤{_show_quote(item.get('B受讓') if dog else item.get('讓分B'))}")
         cover_field = "B結算"
     elif book == "C":
-        parts.append(f"c盤{_show_quote(item.get('讓分C'))}")
+        parts.append(f"c盤{_show_quote(item.get('C受讓') if dog else item.get('讓分C'))}")
         cover_field = "C結算"
     else:
-        away = _text(item.get("客隊"))
-        home = _text(item.get("主隊"))
-        parts.append(f"獨贏 {away}{odds_key(item.get('獨贏客'))}/{home}{odds_key(item.get('獨贏主'))}")
+        if dog:
+            parts.append(f"獨贏 {dog_name}{odds_key(item.get('受讓方獨贏'))}")
+        else:
+            away = _text(item.get("客隊"))
+            home = _text(item.get("主隊"))
+            parts.append(f"獨贏 {away}{odds_key(item.get('獨贏客'))}/{home}{odds_key(item.get('獨贏主'))}")
         cover_field = "A結算"
     head = " ".join(parts[:3]) + " " + ",".join(parts[3:])
-    tail = " ".join(piece for piece in (_cover_text(item, cover_field), _moneyline_winner(item)) if piece)
+    if dog:
+        cover = _dog_cover_text(item, cover_field)
+        winner = _dog_moneyline_winner(item)
+    else:
+        cover = _cover_text(item, cover_field)
+        winner = _moneyline_winner(item)
+    tail = " ".join(piece for piece in (cover, winner) if piece)
     return f"{head} {tail}".strip()
 
 
-def format_source_comment(b_rows, c_rows, ml_rows) -> str:
+def _dog_cover_text(item, field: str) -> str:
+    result = _dog_result(item.get(field))
+    if result == "走":
+        return "走盤"
+    if result == "過":
+        return f"{_other_name(item)}過盤"
+    if result == "倒":
+        return f"{_favorite_name(item)}過盤"
+    if is_cover(result) or is_miss(result):
+        return f"{_other_name(item)}{result}"
+    return ""
+
+
+def _dog_moneyline_winner(item) -> str:
+    result = _text(item.get("獨贏"))
+    if result == "輸":
+        return f"{_other_name(item)}獨贏"
+    if result == "贏":
+        return f"{_favorite_name(item)}獨贏"
+    return ""
+
+
+def format_source_comment(b_rows, c_rows, ml_rows, dog=False) -> str:
     sections = []
     for title, rows, book in (
         ("B 來源", b_rows, "B"),
@@ -732,7 +927,7 @@ def format_source_comment(b_rows, c_rows, ml_rows) -> str:
             lines.append("尚無歷史比賽")
         else:
             ordered = sorted(rows, key=lambda item: _text(item.get("開賽")))
-            lines.extend(format_source_line(item, book) for item in ordered)
+            lines.extend(format_source_line(item, book, dog=dog) for item in ordered)
         sections.append("\n".join(lines))
     return "\n\n".join(sections)
 
@@ -770,6 +965,77 @@ def compare_sources(game, latest, archive) -> tuple:
         and latest.get("獨贏主"),
     )
     return b_rows, c_rows, ml_rows
+
+
+def _dog_result(favorite_result) -> str:
+    text = _text(favorite_result)
+    if text == "走":
+        return "走"
+    if text.startswith("過"):
+        return "倒" + text[1:]
+    if text.startswith("倒"):
+        return "過" + text[1:]
+    return ""
+
+
+def compare_dog_sources(game, latest, archive) -> tuple:
+    current = game_key(game["開賽"], game["客隊"], game["主隊"])
+
+    def not_self(item):
+        return game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))) != current
+
+    def same_dog_a(item):
+        return (
+            dog_spread_key(item.get("A受讓"))
+            and dog_spread_key(item.get("A受讓")) == dog_spread_key(latest.get("A受讓"))
+            and odds_key(item.get("A受讓"))
+            and odds_key(item.get("A受讓")) == odds_key(latest.get("A受讓"))
+        )
+
+    b_rows = _settled_games(
+        archive,
+        lambda item: not_self(item)
+        and same_dog_a(item)
+        and normalize_quote(item.get("B受讓")) == normalize_quote(latest.get("B受讓"))
+        and latest.get("B受讓")
+        and odds_key(latest.get("B受讓")),
+    )
+    c_rows = _settled_games(
+        archive,
+        lambda item: not_self(item)
+        and same_dog_a(item)
+        and normalize_quote(item.get("C受讓")) == normalize_quote(latest.get("C受讓"))
+        and latest.get("C受讓")
+        and odds_key(latest.get("C受讓")),
+    )
+    ml_rows = _settled_games(
+        archive,
+        lambda item: not_self(item)
+        and same_dog_a(item)
+        and odds_key(item.get("受讓方獨贏")) == odds_key(latest.get("受讓方獨贏"))
+        and latest.get("受讓方獨贏"),
+    )
+    return b_rows, c_rows, ml_rows
+
+
+def compare_dog_game(game, latest, archive) -> dict:
+    b_rows, c_rows, ml_rows = compare_dog_sources(game, latest, archive)
+
+    def count_dog(rows, field):
+        covers = sum(1 for item in rows if is_miss(item.get(field)))
+        misses = sum(1 for item in rows if is_cover(item.get(field)))
+        return covers, misses
+
+    b_covers, b_misses = count_dog(b_rows, "B結算")
+    c_covers, c_misses = count_dog(c_rows, "C結算")
+    a_covers, a_misses = count_dog(ml_rows, "A結算")
+    wins = sum(1 for item in ml_rows if item.get("獨贏") == "輸")
+    losses = sum(1 for item in ml_rows if item.get("獨贏") == "贏")
+    return {
+        "B比對": format_spread_compare(b_covers, b_misses, parse_odds(latest.get("B受讓"))),
+        "C比對": format_spread_compare(c_covers, c_misses, parse_odds(latest.get("C受讓"))),
+        "獨贏比對": format_moneyline_compare(a_covers, a_misses, wins, losses),
+    }
 
 
 def compare_game(game, latest, archive) -> dict:
@@ -813,13 +1079,135 @@ def _widths(ws, headers, widths):
     ws.print_title_rows = "1:1"
 
 
+def _club(value) -> str:
+    return _text(value).replace("（主）", "").replace("(主)", "").strip()
+
+
+def _same_club(short, full) -> bool:
+    left = _club(short)
+    right = _club(full)
+    if not left or not right:
+        return False
+    return left == right or right.endswith(left) or left.endswith(right)
+
+
+def _day(value) -> str:
+    text = _stamp(value)
+    matched = STAMP_RE.search(text)
+    if not matched:
+        return text[:5]
+    month, day, _hour, _minute = matched.groups()
+    return f"{int(month):02d}-{int(day):02d}"
+
+
+def _snapshot_line(home_line, away_line, favorite_side: str) -> str:
+    raw = home_line if favorite_side == "主" else away_line
+    text = normalize_quote(raw)
+    if not text:
+        return ""
+    if not text.startswith("("):
+        text = f"({text})"
+    parsed = parse_quote(text)
+    return parsed["spread_key"] if parsed else ""
+
+
+def read_snapshot_rows(ws) -> list[dict]:
+    if ws is None:
+        return []
+    headers = {_text(ws.cell(1, col).value): col for col in range(1, (ws.max_column or 1) + 1)}
+    needed = ("抓取時間", "開賽時間", "客隊", "主隊")
+    if any(name not in headers for name in needed):
+        return []
+    rows = []
+    for row in range(2, (ws.max_row or 1) + 1):
+        item = {name: ws.cell(row, col).value for name, col in headers.items()}
+        if not _text(item.get("客隊")) or not _text(item.get("主隊")):
+            continue
+        rows.append(item)
+    return rows
+
+
+def _snapshot_receive(snapshot, favorite_side: str) -> dict:
+    dog_side = "客" if favorite_side == "主" else "主"
+    found = {}
+    for book, prefix in (("A", "讓球1"), ("B", "讓球2"), ("C", "讓球3")):
+        favorite_line = _snapshot_line(
+            snapshot.get(f"{prefix}_主盤"),
+            snapshot.get(f"{prefix}_客盤"),
+            favorite_side,
+        )
+        dog_odds = snapshot.get(f"{prefix}_{dog_side}賠率")
+        found[{"A": "A受讓", "B": "B受讓", "C": "C受讓"}[book]] = dog_quote(favorite_line, dog_odds)
+        found[{"A": "A線", "B": "B線", "C": "C線"}[book]] = favorite_line
+    found["受讓方獨贏"] = odds_key(snapshot.get("獨贏_客" if dog_side == "客" else "獨贏_主"))
+    return found
+
+
+def _snapshot_favorite_side(snapshot) -> str:
+    if _text(snapshot.get("讓球1_主盤")):
+        return "主"
+    if _text(snapshot.get("讓球1_客盤")):
+        return "客"
+    return ""
+
+
+def _pair_match(item, snapshot) -> bool:
+    clubs = (_club(snapshot.get("客隊")), _club(snapshot.get("主隊")))
+    return (
+        any(_same_club(item.get("客隊"), club) for club in clubs)
+        and any(_same_club(item.get("主隊"), club) for club in clubs)
+    )
+
+
+def fill_receive_from_snapshot(archive: list[dict], snapshots: list[dict]) -> int:
+    """舊的累積列沒有受讓水位。用 NBA快照裡同一天、同一組讓分 A 補回來。"""
+    filled = 0
+    by_day = {}
+    for snapshot in snapshots:
+        by_day.setdefault(_day(snapshot.get("開賽時間")), []).append(snapshot)
+    for item in archive:
+        if all(odds_key(item.get(field)) for field in RECEIVE_FIELDS):
+            continue
+        wanted_a = parse_quote(item.get("讓分A"))
+        if not wanted_a:
+            continue
+        stamps = {_stamp(item.get("第一次出現")), _stamp(item.get("最後出現"))}
+        candidates = [
+            snapshot
+            for snapshot in by_day.get(_day(item.get("開賽")), [])
+            if _pair_match(item, snapshot)
+        ]
+        chosen = None
+        fallback = None
+        for snapshot in candidates:
+            side = _snapshot_favorite_side(snapshot)
+            if side not in ("客", "主"):
+                continue
+            receive = _snapshot_receive(snapshot, side)
+            if receive.get("A線") != wanted_a["spread_key"]:
+                continue
+            if fallback is None:
+                fallback = receive
+            if _stamp(snapshot.get("抓取時間")) in stamps:
+                chosen = receive
+                break
+        chosen = chosen or fallback
+        if not chosen:
+            continue
+        before = tuple(item.get(field) for field in RECEIVE_FIELDS)
+        _fill_receive(item, chosen)
+        if tuple(item.get(field) for field in RECEIVE_FIELDS) != before:
+            filled += 1
+    return filled
+
+
 def _odds_block_end(ws, header_row) -> int:
     """盤口區從 A 欄開始。碰到空白欄或金流欄就停，後面的輔助欄不算。"""
     end = 1
     seen_odds = False
     for col in range(1, (ws.max_column or 1) + 1):
         header = _text(ws.cell(header_row, col).value)
-        if header == PERIOD_COMPARE_HEADER:
+        if header in PERIOD_COMPARE_HEADERS:
             continue
         if not header:
             if seen_odds:
@@ -850,7 +1238,7 @@ def _clear_misplaced_compare(ws, target_col) -> None:
         for col in range(1, (ws.max_column or 1) + 1):
             if col == target_col:
                 continue
-            if _text(ws.cell(row, col).value) != PERIOD_COMPARE_HEADER:
+            if _text(ws.cell(row, col).value) not in PERIOD_COMPARE_HEADERS:
                 continue
             cursor = row
             while cursor <= last_row:
@@ -862,36 +1250,85 @@ def _clear_misplaced_compare(ws, target_col) -> None:
                 cursor += 1
 
 
+def _shift_charts_after(ws, first_col) -> None:
+    """受讓方佔用原本圖表起始欄時，把五張圖整組往右移。已經在右側就不再移。"""
+    charts = getattr(ws, "_charts", None) or []
+    cols = []
+    for chart in charts:
+        marker = getattr(getattr(chart, "anchor", None), "_from", None)
+        if marker is not None:
+            cols.append(int(marker.col))
+    if not cols:
+        return
+    delta = (first_col - 1) - min(cols)
+    if delta <= 0:
+        return
+    for chart in charts:
+        anchor = chart.anchor
+        marker = getattr(anchor, "_from", None)
+        if marker is None:
+            continue
+        marker.col = int(marker.col) + delta
+        end = getattr(anchor, "to", None)
+        if end is not None:
+            end.col = int(end.col) + delta
+
+
+def _write_compare_cell(ws, row, col, text, comment_text, author):
+    body_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    cell = ws.cell(row, col, text)
+    cell.font = BODY_FONT
+    cell.alignment = body_align
+    cell.border = THIN
+    comment = Comment(comment_text, author)
+    comment.width = 280
+    comment.height = 160
+    cell.comment = comment
+
+
 def write_period_compares(ws, games, archive) -> int:
-    """每一列盤口用自己的球頭和水位查歷史，寫在該場右側同一欄。"""
+    """每一列盤口用自己的球頭和水位查歷史。讓分方寫在右側，受讓方再右一欄。"""
     col = _period_compare_column(ws)
+    dog_col = col + 1
     _clear_misplaced_compare(ws, col)
-    letter = get_column_letter(col)
-    ws.column_dimensions[letter].width = PERIOD_COMPARE_WIDTH
+    _clear_misplaced_compare(ws, dog_col)
+    for target in (col, dog_col):
+        ws.column_dimensions[get_column_letter(target)].width = PERIOD_COMPARE_WIDTH
+    _shift_charts_after(ws, dog_col + 1)
     written = 0
     header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    body_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
     for game in games:
         header_row = game.get("欄名列")
         if header_row:
-            header = ws.cell(header_row, col, PERIOD_COMPARE_HEADER)
-            header.font = Font(name="Microsoft JhengHei", bold=True, size=11)
-            header.alignment = header_align
-            header.border = THIN
+            for target, title in ((col, PERIOD_FAVORITE_HEADER), (dog_col, PERIOD_DOG_HEADER)):
+                header = ws.cell(header_row, target, title)
+                header.font = Font(name="Microsoft JhengHei", bold=True, size=11)
+                header.alignment = header_align
+                header.border = THIN
         for quote in game.get("quotes") or []:
             row = quote.get("列")
             if not row:
                 continue
-            result = compare_game(game, quote, archive)
+            favorite = compare_game(game, quote, archive)
             b_rows, c_rows, ml_rows = compare_sources(game, quote, archive)
-            cell = ws.cell(row, col, format_period_compare(result))
-            cell.font = BODY_FONT
-            cell.alignment = body_align
-            cell.border = THIN
-            comment = Comment(format_source_comment(b_rows, c_rows, ml_rows), "盤口比對")
-            comment.width = 280
-            comment.height = 160
-            cell.comment = comment
+            _write_compare_cell(
+                ws,
+                row,
+                col,
+                format_period_compare(favorite),
+                format_source_comment(b_rows, c_rows, ml_rows),
+                PERIOD_FAVORITE_HEADER,
+            )
+            dog = compare_dog_game(game, quote, archive)
+            dog_b, dog_c, dog_ml = compare_dog_sources(game, quote, archive)
+            _write_compare_cell(
+                ws,
+                row,
+                dog_col,
+                format_period_compare(dog),
+                format_source_comment(dog_b, dog_c, dog_ml, dog=True),
+                PERIOD_DOG_HEADER,
+            )
             ws.row_dimensions[row].height = PERIOD_COMPARE_HEIGHT
             written += 1
     return written
@@ -905,6 +1342,8 @@ def update_wb(wb) -> dict:
     archive_ws = wb[SHEET_ARCHIVE] if SHEET_ARCHIVE in wb.sheetnames else None
     existing = _read_archive(archive_ws) if archive_ws is not None else []
     archive = accumulate(existing, games, note_scores)
+    snapshots = read_snapshot_rows(wb[SHEET_SNAPSHOT]) if SHEET_SNAPSHOT in wb.sheetnames else []
+    fill_receive_from_snapshot(archive, snapshots)
 
     archive_ws = _ensure_sheet(wb, SHEET_ARCHIVE, ARCHIVE_HEADERS)
     if archive_ws.max_row > 1:
@@ -914,7 +1353,7 @@ def update_wb(wb) -> dict:
     _widths(
         archive_ws,
         ARCHIVE_HEADERS,
-        (16, 10, 10, 8, 16, 16, 16, 16, 16, 10, 10, 8, 8, 10, 10, 10, 8),
+        (16, 10, 10, 8, 16, 16, 16, 16, 16, 16, 16, 16, 12, 10, 10, 8, 8, 10, 10, 10, 8),
     )
 
     compare_ws = _ensure_sheet(wb, SHEET_COMPARE, COMPARE_HEADERS)

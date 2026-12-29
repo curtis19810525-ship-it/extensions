@@ -2675,7 +2675,7 @@ def _period_last_col(ws):
         if str(ws.cell(row, 1).value or "").strip() != "時間":
             continue
         for col in range(1, max_col + 1):
-            if str(ws.cell(row, col).value or "").strip() == "盤口比對":
+            if str(ws.cell(row, col).value or "").strip() in ("盤口比對", "讓分方", "受讓方"):
                 last = max(last, col)
     return max(last, 2)
 
@@ -2865,20 +2865,19 @@ def repair_period_layout(ws):
             elif label == "時間":
                 ws.row_dimensions[row].height = PERIOD_HEADER_HEIGHT
             elif _quote_key(ws.cell(row, 1).value, None):
-                compare_col = None
+                compare_cols = []
                 if header:
                     for col in range(1, last_col + 1):
-                        if str(ws.cell(header, col).value or "").strip() == "盤口比對":
-                            compare_col = col
-                            break
+                        if str(ws.cell(header, col).value or "").strip() in ("盤口比對", "讓分方", "受讓方"):
+                            compare_cols.append(col)
                 for col in range(1, last_col + 1):
                     cell = ws.cell(row, col)
                     alignment = copy(cell.alignment)
-                    alignment.wrap_text = bool(compare_col and col == compare_col and cell.value)
-                    if compare_col and col == compare_col and cell.value:
+                    alignment.wrap_text = bool(col in compare_cols and cell.value)
+                    if col in compare_cols and cell.value:
                         alignment.vertical = "center"
                     cell.alignment = alignment
-                if compare_col and ws.cell(row, compare_col).value:
+                if any(ws.cell(row, col).value for col in compare_cols):
                     ws.row_dimensions[row].height = 48
                 else:
                     ws.row_dimensions[row].height = PERIOD_QUOTE_HEIGHT
