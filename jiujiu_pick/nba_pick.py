@@ -2653,6 +2653,11 @@ def _note_view_width(ws, note_end):
     return max(total, 12.0)
 
 
+def _thought_view_width(ws, note_end):
+    """欄寬單位接近 11 級字。賽前想法是 18 級，換行寬度要按比例縮小。"""
+    return _note_view_width(ws, note_end) * 11.0 / float(THOUGHT_FONT.size)
+
+
 def _period_last_col(ws):
     """只看到盤口和盤口比對。第 40 欄起是隱藏的圖表數字，不能算進合併範圍。"""
     last = 1
@@ -2772,7 +2777,7 @@ def compact_period_blank_rows(ws):
 def repair_period_layout(ws):
     """刪列後合併範圍會留在舊列。依目前的標題、欄名與備註列重新合併，並把滑到右邊的欄位移回。
     版面恢復成合併前：賽前預測欄名、單行賠率、標題與筆記底色鋪滿。
-    賽前想法依手機寬度換行。
+    賽前想法依手機寬度換行，並依 18 級字加高。
     """
     last_col = _period_last_col(ws)
     blocks = _iter_game_blocks(ws)
@@ -2832,7 +2837,8 @@ def repair_period_layout(ws):
                     ws.cell(row, 1).font = copy(THOUGHT_LABEL_FONT)
                     body.font = copy(THOUGHT_FONT)
                 ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=note_end)
-                ws.row_dimensions[row].height = max(36, _needed_height(body, _note_view_width(ws, note_end)))
+                view_width = _thought_view_width(ws, note_end) if label == "賽前想法" else _note_view_width(ws, note_end)
+                ws.row_dimensions[row].height = max(36, _needed_height(body, view_width))
                 continue
             if header_slid and row >= header:
                 _shift_row_left(ws, row, last_col)
