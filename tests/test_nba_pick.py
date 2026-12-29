@@ -1624,6 +1624,8 @@ class NoteDedupeTest(unittest.TestCase):
         self.assertNotIn(f"B{note}:K{note}", merges)
         self.assertTrue(period.cell(note, 2).alignment.wrap_text)
         self.assertGreater(period.row_dimensions[note].height, 36)
+        self.assertEqual(period.cell(note, 1).font.size, 18)
+        self.assertEqual(period.cell(note, 2).font.size, 18)
         self.assertEqual(
             period.cell(note, 2).value,
             "魔術金流70%偏高，讓分一下降的跡象，我覺得暴龍有機會。",

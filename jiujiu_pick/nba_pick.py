@@ -48,6 +48,8 @@ PUSH_FILL = PatternFill(fill_type="solid", fgColor="D9D9D9")
 PUSH_FONT = Font(bold=True, size=16, color="595959")
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 NOTE_ALIGN = Alignment(horizontal="left", vertical="top", wrap_text=True)
+THOUGHT_FONT = Font(size=18, color="000000")
+THOUGHT_LABEL_FONT = Font(bold=True, size=18, color="000000")
 TITLE_FONT = Font(size=15, color="000000")
 TITLE_ALIGN = Alignment(horizontal="center", vertical="top", wrap_text=True)
 TITLE_WIDTH = 16
@@ -2750,6 +2752,9 @@ def repair_period_layout(ws):
                     ws.cell(row, col).fill = copy(fill)
                 note_end = min(last_col, PHONE_NOTE_LAST_COL)
                 body.alignment = copy(NOTE_ALIGN)
+                if label == "賽前想法":
+                    ws.cell(row, 1).font = copy(THOUGHT_LABEL_FONT)
+                    body.font = copy(THOUGHT_FONT)
                 ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=note_end)
                 ws.row_dimensions[row].height = max(36, _needed_height(body, _note_view_width(ws, note_end)))
                 continue
