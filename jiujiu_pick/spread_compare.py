@@ -29,7 +29,7 @@ PERIOD_COMPARE_HEADERS = (PERIOD_COMPARE_HEADER, PERIOD_FAVORITE_HEADER, PERIOD_
 PERIOD_COMPARE_WIDTH = 54
 PERIOD_COMPARE_HEIGHT = 72
 PERIOD_COMPARE_FONT_SIZE = 16
-PERIOD_CHART_GAP = 2
+PERIOD_CHART_GAP = 6
 
 ARCHIVE_HEADERS = (
     "開賽",
@@ -1310,28 +1310,56 @@ def _clear_misplaced_compare(ws, target_col) -> None:
                 cursor += 1
 
 
-def _shift_charts_after(ws, first_col) -> None:
-    """受讓方佔用原本圖表起始欄時，把五張圖整組往右移。已經在右側就不再移。"""
+def _chart_anchor_col(chart):
+    anchor = getattr(chart, "anchor", None)
+    if isinstance(anchor, str):
+        matched = re.match(r"([A-Z]+)", anchor)
+        if not matched:
+            return None
+        col = 0
+        for char in matched.group(1):
+            col = col * 26 + (ord(char) - 64)
+        return col - 1
+    marker = getattr(anchor, "_from", None)
+    if marker is None:
+        return None
+    return int(marker.col)
+
+
+def _set_chart_anchor_col(chart, col) -> None:
+    anchor = getattr(chart, "anchor", None)
+    if isinstance(anchor, str):
+        matched = re.match(r"[A-Z]+(\d+)$", anchor)
+        if matched:
+            chart.anchor = f"{get_column_letter(col + 1)}{matched.group(1)}"
+        return
+    marker = getattr(anchor, "_from", None)
+    if marker is None:
+        return
+    delta = col - int(marker.col)
+    marker.col = col
+    marker.colOff = 0
+    end = getattr(anchor, "to", None)
+    if end is not None:
+        end.col = int(end.col) + delta
+
+
+def _shift_charts_after(ws, first_col) -> int:
+    """把五張圖整組放到受讓方右側，避免蓋住讓分方與受讓方。"""
     charts = getattr(ws, "_charts", None) or []
-    cols = []
+    placed = []
     for chart in charts:
-        marker = getattr(getattr(chart, "anchor", None), "_from", None)
-        if marker is not None:
-            cols.append(int(marker.col))
-    if not cols:
-        return
-    delta = (first_col - 1) - min(cols)
-    if delta <= 0:
-        return
-    for chart in charts:
-        anchor = chart.anchor
-        marker = getattr(anchor, "_from", None)
-        if marker is None:
-            continue
-        marker.col = int(marker.col) + delta
-        end = getattr(anchor, "to", None)
-        if end is not None:
-            end.col = int(end.col) + delta
+        col = _chart_anchor_col(chart)
+        if col is not None:
+            placed.append((chart, col))
+    if not placed:
+        return 0
+    delta = (first_col - 1) - min(col for _chart, col in placed)
+    if delta == 0:
+        return first_col
+    for chart, col in placed:
+        _set_chart_anchor_col(chart, col + delta)
+    return first_col
 
 
 def _write_compare_cell(ws, row, col, text, comment_text, author):
@@ -1440,7 +1468,17 @@ def update_wb(wb) -> dict:
         wb.move_sheet(SHEET_COMPARE, offset=names.index(SHEET_ARCHIVE) - names.index(SHEET_COMPARE))
 
     period_rows = write_period_compares(wb[SHEET_PERIOD], games, archive)
-    return {"games": len(compare_rows), "archive": len(archive), "period_rows": period_rows}
+    chart_cols = sorted({
+        _chart_anchor_col(chart)
+        for chart in wb[SHEET_PERIOD]._charts
+        if _chart_anchor_col(chart) is not None
+    })
+    return {
+        "games": len(compare_rows),
+        "archive": len(archive),
+        "period_rows": period_rows,
+        "chart_col": (chart_cols[0] + 1) if chart_cols else 0,
+    }
 
 
 def update_workbook(path: str) -> dict:
@@ -1472,6 +1510,8 @@ def main(argv=None) -> None:
         raise SystemExit(f"找不到活頁簿：{path}")
     summary = update_workbook(path)
     print(f"盤口比對 {summary['games']} 場，盤口累積 {summary['archive']} 列")
+    if summary.get("chart_col"):
+        print(f"圖表從第 {summary['chart_col']} 欄開始")
 
 
 if __name__ == "__main__":
