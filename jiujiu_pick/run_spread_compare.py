@@ -38,6 +38,8 @@ def main() -> None:
     upload_bytes_or_stop(REMOTE, token, LOCAL.read_bytes())
     print(f"已寫回 {REMOTE}")
     print(f"盤口比對 {summary['games']} 場，盤口累積 {summary['archive']} 列")
+    if summary.get("chart_col"):
+        print(f"圖表從第 {summary['chart_col']} 欄開始")
 
 
 if __name__ == "__main__":

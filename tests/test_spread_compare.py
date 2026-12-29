@@ -199,13 +199,17 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertIn("盤口累積", saved.sheetnames)
             self.assertIn("盤口比對", saved.sheetnames)
             self.assertEqual(saved["盤口比對"]["G2"].value, "尚無紀錄")
-            self.assertEqual(saved["盤口累積"]["N2"].value, "過")
+            archive = saved["盤口累積"]
+            headers = [archive.cell(1, col).value for col in range(1, 22)]
+            self.assertEqual(archive.cell(2, headers.index("A結算") + 1).value, "過")
             period = saved["時段觀察"]
-            self.assertEqual(period.cell(2, 12).value, "盤口比對")
+            self.assertEqual(period.cell(2, 12).value, "讓分方")
+            self.assertEqual(period.cell(2, 13).value, "受讓方")
             self.assertIn("B ", period.cell(3, 12).value)
             self.assertEqual(period.cell(3, 12).value, period.cell(4, 12).value)
             self.assertTrue(period.cell(3, 12).alignment.wrap_text)
-            self.assertEqual(period.row_dimensions[3].height, 48)
+            self.assertEqual(period.row_dimensions[3].height, 72)
+            self.assertEqual(period.cell(3, 12).font.size, 16)
         finally:
             os.unlink(handle.name)
 
@@ -263,14 +267,14 @@ class SpreadCompareTest(unittest.TestCase):
             period = saved["時段觀察"]
             first = period.cell(3, 12).value
             second = period.cell(4, 12).value
-            self.assertIn("B 1過/0倒，100%，推薦", first)
-            self.assertIn("B 0過/1倒，0%，不推薦", second)
+            self.assertIn("B 1過/0倒，100%，推薦灰熊", first)
+            self.assertIn("B 0過/1倒，0%，不推薦灰熊", second)
             self.assertEqual(saved["盤口比對"]["A2"].value, "12-21 05:00")
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 2)
             saved = load_workbook(handle.name)
-            self.assertEqual(saved["時段觀察"].cell(2, 12).value, "盤口比對")
-            self.assertIsNone(saved["時段觀察"].cell(2, 13).value)
+            self.assertEqual(saved["時段觀察"].cell(2, 12).value, "讓分方")
+            self.assertEqual(saved["時段觀察"].cell(2, 13).value, "受讓方")
             self.assertEqual(saved["時段觀察"].cell(3, 12).value, first)
             comment = saved["時段觀察"].cell(3, 12).comment
             self.assertIsNotNone(comment)
@@ -331,7 +335,8 @@ class SpreadCompareTest(unittest.TestCase):
             from openpyxl import load_workbook
 
             saved = load_workbook(handle.name)["時段觀察"]
-            self.assertEqual(saved.cell(2, 12).value, "盤口比對")
+            self.assertEqual(saved.cell(2, 12).value, "讓分方")
+            self.assertEqual(saved.cell(2, 13).value, "受讓方")
             self.assertIn("B ", saved.cell(3, 12).value)
             self.assertEqual(saved.cell(2, 40).value, "主金流%")
             self.assertEqual(saved.cell(2, 41).value, "讓分A")
@@ -351,9 +356,64 @@ class SpreadCompareTest(unittest.TestCase):
             "B 1過/0倒，100%，推薦\nC 尚無紀錄\n獨贏 A 1過/0倒，獨贏 1贏/0輸",
         )
 
+    def test_pregame_thought_row_grows_to_show_last_line(self):
+        from jiujiu_pick.spread_compare import fit_thought_rows
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        for col, width in (("B", 15), ("C", 13), ("D", 14), ("E", 12)):
+            ws.column_dimensions[col].width = width
+        ws["A1"] = "賽前想法"
+        ws["B1"] = "黃蜂戰力較佳魔術傷兵較多，黃蜂連勝讓1-25降至1+50不合理，所以我看好魔術"
+        ws.row_dimensions[1].height = 36
+        fitted = fit_thought_rows(ws)
+        self.assertEqual(fitted, 1)
+        self.assertGreater(ws.row_dimensions[1].height, 36)
+        self.assertTrue(ws["B1"].alignment.wrap_text)
+        self.assertEqual(ws["B1"].font.size, 18)
+
     def test_empty_history_label(self):
         self.assertEqual(format_spread_compare(0, 0, 0.925), "尚無紀錄")
         self.assertEqual(format_moneyline_compare(0, 0, 0, 0), "尚無紀錄")
+
+    def test_period_recommendation_names_the_team(self):
+        from jiujiu_pick.spread_compare import format_period_side
+
+        favorite = format_period_side(
+            {
+                "B比對": "2過/0倒，100%，推薦",
+                "C比對": "1過/0倒，100%，推薦",
+                "獨贏比對": "A 1過/0倒，獨贏 1贏/0輸",
+                "獨贏勝": 1,
+                "獨贏敗": 0,
+            },
+            "黃蜂",
+            0.88,
+        )
+        dog = format_period_side(
+            {
+                "B比對": "0過/1倒，0%，不推薦",
+                "C比對": "0過/1倒，0%，不推薦",
+                "獨贏比對": "A 0過/1倒，獨贏 0贏/1輸",
+                "獨贏勝": 0,
+                "獨贏敗": 1,
+            },
+            "魔術",
+            0.97,
+        )
+        self.assertEqual(
+            favorite,
+            "B 2過/0倒，100%，推薦黃蜂\nC 1過/0倒，100%，推薦黃蜂\n獨贏 A 1過/0倒，獨贏 1贏/0輸，推薦黃蜂獨贏",
+        )
+        self.assertEqual(
+            dog,
+            "B 0過/1倒，0%，不推薦魔術\nC 0過/1倒，0%，不推薦魔術\n獨贏 A 0過/1倒，獨贏 0贏/1輸，不推薦魔術獨贏",
+        )
+        self.assertEqual(
+            format_period_side({"B比對": "尚無紀錄", "C比對": "尚無紀錄", "獨贏比對": "尚無紀錄"}, "黃蜂", 0.88),
+            "B 尚無紀錄\nC 尚無紀錄\n獨贏 尚無紀錄",
+        )
 
     def test_recalc_keeps_live_headers_and_fixes_plus_line(self):
         wb = Workbook()
@@ -396,11 +456,142 @@ class SpreadCompareTest(unittest.TestCase):
             from openpyxl import load_workbook
 
             saved = load_workbook(handle.name)["盤口累積"]
-            self.assertEqual([saved.cell(1, col).value for col in range(1, 18)], live_headers)
-            self.assertEqual(saved["N2"].value, "倒")
-            self.assertEqual(saved["O2"].value, "倒")
-            self.assertEqual(saved["P2"].value, "倒")
-            self.assertEqual(saved["Q2"].value, "輸")
+            headers = [saved.cell(1, col).value for col in range(1, 22)]
+            self.assertEqual(headers[3], "讓分客")
+            self.assertEqual(headers[9:13], ["A受讓", "B受讓", "C受讓", "受讓方獨贏"])
+            self.assertEqual(headers[17:21], ["A結果", "B結果", "C結果", "獨贏"])
+            self.assertEqual(saved.cell(2, 18).value, "倒")
+            self.assertEqual(saved.cell(2, 19).value, "倒")
+            self.assertEqual(saved.cell(2, 20).value, "倒")
+            self.assertEqual(saved.cell(2, 21).value, "輸")
+        finally:
+            os.unlink(handle.name)
+
+
+    def test_underdog_line_reverses_suffix_and_counts_the_other_side(self):
+        from jiujiu_pick.spread_compare import compare_dog_game, dog_quote, reverse_spread_key
+
+        self.assertEqual(reverse_spread_key("(7+75)0.95"), "(+7-75)")
+        self.assertEqual(reverse_spread_key("(7)0.95"), "(+7)")
+        self.assertEqual(dog_quote("(7+75)0.95", 0.88), "(+7-75)0.88")
+
+        archive = [
+            _history_row("12-01 08:00", "籃網", "拓荒者", "(7+75)0.95", "(7)0.92", "(7.5)1.08", "2.15", "0.39", 100, 108, side="主"),
+            _history_row("12-02 08:00", "籃網", "拓荒者", "(7+75)0.95", "(7)0.92", "(7.5)1.08", "2.15", "0.39", 110, 106, side="主"),
+            _history_row("12-03 08:00", "籃網", "拓荒者", "(7)0.95", "(7)0.92", "(7.5)1.08", "2.15", "0.39", 100, 108, side="主"),
+        ]
+        for item, dog_b in zip(archive, ("0.88", "0.88", "0.88")):
+            item["A受讓"] = dog_quote(item["讓分A"], 0.95)
+            item["B受讓"] = dog_quote(item["讓分B"], dog_b)
+            item["C受讓"] = dog_quote(item["讓分C"], 0.80)
+            item["受讓方獨贏"] = item["獨贏客"]
+        self.assertEqual(archive[0]["A結算"], "過")
+        self.assertEqual(archive[1]["A結算"], "倒")
+        game = {"開賽": "12-30 11:10", "客隊": "籃網", "主隊": "拓荒者", "讓分方": "主"}
+        latest = {
+            "讓分A": "(7+75)0.95",
+            "讓分B": "(7)0.92",
+            "讓分C": "(7.5)1.08",
+            "A受讓": "(+7-75)0.95",
+            "B受讓": "(+7)0.88",
+            "C受讓": "(+7.5)0.8",
+            "受讓方獨贏": "2.15",
+            "獨贏客": "2.15",
+            "獨贏主": "0.39",
+        }
+        result = compare_dog_game(game, latest, archive)
+        # 第一場主隊贏 8，讓分方過，受讓方倒。第二場主隊輸球，受讓方過。
+        # 第三場讓分 A 是 (7)，受讓盤不同，不列入。
+        self.assertEqual(result["B比對"], "1過/1倒，50%，不推薦")
+        self.assertEqual(result["獨贏比對"], "A 1過/1倒，獨贏 1贏/1輸")
+
+    def test_snapshot_fills_receiving_odds_and_charts_move_right(self):
+        from openpyxl.chart import LineChart, Reference
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "12-30 11:10籃網拓荒者(主)"
+        headers = ["時間", "拓荒者（主）", "籃網", "拓荒者讓分", "籃網受讓", "拓荒者讓分B", "籃網受讓B", "拓荒者讓分C", "籃網受讓C", "拓荒者獨贏", "籃網獨贏"]
+        for col, header in enumerate(headers, 1):
+            ws.cell(2, col, header)
+        ws["A3"] = "12-29 13:01"
+        ws["D3"] = "(7+75)0.95"
+        ws["E3"] = 0.95
+        ws["F3"] = "(7)"
+        ws["G3"] = 0.884
+        ws["H3"] = "(7.5)1.08"
+        ws["I3"] = 0.806
+        ws["J3"] = 0.396
+        ws["K3"] = 2.15
+        chart = LineChart()
+        chart.add_data(Reference(ws, min_col=2, min_row=2, max_row=3))
+        ws.add_chart(chart, "M2")
+
+        archive = wb.create_sheet("盤口累積")
+        old_headers = [
+            "開賽", "客隊", "主隊", "讓分方", "第一次出現", "最後出現",
+            "讓分A", "讓分B", "讓分C", "獨贏客", "獨贏主", "客分", "主分",
+            "A結算", "B結算", "C結算", "獨贏",
+        ]
+        for col, header in enumerate(old_headers, 1):
+            archive.cell(1, col, header)
+        old_row = [
+            "12-28 08:00", "籃網", "拓荒者", "主", "12-27 13:01", "12-27 13:01",
+            "(7+75)0.95", "(7)", "(7.5)1.08", "2.15", "0.39",
+            100, 108, "", "", "", "",
+        ]
+        for col, value in enumerate(old_row, 1):
+            archive.cell(2, col, value)
+
+        snap = wb.create_sheet("NBA快照")
+        snap_headers = [
+            "抓取時間", "開賽時間", "客隊", "主隊",
+            "讓球1_客盤", "讓球1_客賠率", "讓球1_主盤", "讓球1_主賠率",
+            "讓球2_客盤", "讓球2_客賠率", "讓球2_主盤", "讓球2_主賠率",
+            "讓球3_客盤", "讓球3_客賠率", "讓球3_主盤", "讓球3_主賠率",
+            "獨贏_客", "獨贏_主",
+        ]
+        for col, header in enumerate(snap_headers, 1):
+            snap.cell(1, col, header)
+        snap_row = [
+            "2026-12-27 13:01:25", "12-28 08:00", "布魯克林籃網", "波特蘭拓荒者(主)",
+            None, 0.95, "7+75", 0.95,
+            None, 0.884, "7", None,
+            None, 0.806, "7.5", 1.08,
+            2.15, 0.39,
+        ]
+        for col, value in enumerate(snap_row, 1):
+            snap.cell(2, col, value)
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)
+            period = saved["時段觀察"]
+            self.assertEqual(period.cell(2, 12).value, "讓分方")
+            self.assertEqual(period.cell(2, 13).value, "受讓方")
+            self.assertIn("B ", period.cell(3, 13).value)
+            self.assertEqual(period._charts[0].anchor._from.col, 19)
+            again = update_workbook(handle.name)
+            self.assertEqual(again["period_rows"], 1)
+            saved = load_workbook(handle.name)
+            self.assertEqual(saved["時段觀察"]._charts[0].anchor._from.col, 19)
+            archive = saved["盤口累積"]
+            headers = [archive.cell(1, col).value for col in range(1, 22)]
+            filled = None
+            for row in range(2, archive.max_row + 1):
+                if archive.cell(row, 1).value == "12-28 08:00":
+                    filled = row
+                    break
+            self.assertIsNotNone(filled)
+            self.assertEqual(archive.cell(filled, headers.index("B受讓") + 1).value, "(+7)0.884")
+            self.assertEqual(archive.cell(filled, headers.index("受讓方獨贏") + 1).value, "2.15")
+            self.assertEqual(saved["盤口比對"].cell(1, 7).value, "B比對")
         finally:
             os.unlink(handle.name)
 
