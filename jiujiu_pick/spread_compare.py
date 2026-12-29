@@ -281,6 +281,58 @@ def format_period_compare(result: dict) -> str:
     )
 
 
+def _named_verdict(text: str, team: str, moneyline=False) -> str:
+    if not text or text == "尚無紀錄" or not team:
+        return text or "尚無紀錄"
+    for word in ("不推薦", "推薦", "打平"):
+        suffix = "，" + word
+        if text.endswith(suffix):
+            label = f"{word}{team}獨贏" if moneyline else f"{word}{team}"
+            return text[: -len(suffix)] + "，" + label
+    return text
+
+
+def format_period_side(result: dict, team: str, ml_odds=None) -> str:
+    """時段觀察的讓分方、受讓方：推薦後面加上隊名，獨贏用該隊水位判斷。"""
+    moneyline = result.get("獨贏比對") or "尚無紀錄"
+    wins = result.get("獨贏勝")
+    losses = result.get("獨贏敗")
+    if moneyline != "尚無紀錄" and wins is not None and losses is not None:
+        decided = int(wins) + int(losses)
+        line = breakeven(ml_odds)
+        if decided > 0 and line is not None:
+            rate = int(wins) / decided
+            if rate > line + 1e-9:
+                verdict = "推薦"
+            elif rate < line - 1e-9:
+                verdict = "不推薦"
+            else:
+                verdict = "打平"
+            moneyline = f"{moneyline}，{verdict}"
+    return format_period_compare(
+        {
+            "B比對": _named_verdict(result.get("B比對") or "尚無紀錄", team),
+            "C比對": _named_verdict(result.get("C比對") or "尚無紀錄", team),
+            "獨贏比對": _named_verdict(moneyline, team, moneyline=True),
+        }
+    )
+
+
+def _period_team(game, dog=False) -> str:
+    favorite_home = game.get("讓分方") == "主"
+    if dog:
+        return _text(game.get("客隊") if favorite_home else game.get("主隊"))
+    return _text(game.get("主隊") if favorite_home else game.get("客隊"))
+
+
+def _period_ml_odds(game, quote, dog=False):
+    if dog:
+        return quote.get("受讓方獨贏")
+    if game.get("讓分方") == "主":
+        return quote.get("獨贏主")
+    return quote.get("獨贏客")
+
+
 def game_key(start: str, away: str, home: str) -> str:
     return f"{start}|{away}|{home}"
 
@@ -1035,6 +1087,8 @@ def compare_dog_game(game, latest, archive) -> dict:
         "B比對": format_spread_compare(b_covers, b_misses, parse_odds(latest.get("B受讓"))),
         "C比對": format_spread_compare(c_covers, c_misses, parse_odds(latest.get("C受讓"))),
         "獨贏比對": format_moneyline_compare(a_covers, a_misses, wins, losses),
+        "獨贏勝": wins,
+        "獨贏敗": losses,
     }
 
 
@@ -1066,6 +1120,8 @@ def compare_game(game, latest, archive) -> dict:
         "獨贏客": latest.get("獨贏客", ""),
         "獨贏主": latest.get("獨贏主", ""),
         "獨贏比對": format_moneyline_compare(a_covers, a_misses, wins, losses),
+        "獨贏勝": wins,
+        "獨贏敗": losses,
     }
 
 
@@ -1315,7 +1371,7 @@ def write_period_compares(ws, games, archive) -> int:
                 ws,
                 row,
                 col,
-                format_period_compare(favorite),
+                format_period_side(favorite, _period_team(game), _period_ml_odds(game, quote)),
                 format_source_comment(b_rows, c_rows, ml_rows),
                 PERIOD_FAVORITE_HEADER,
             )
@@ -1325,7 +1381,7 @@ def write_period_compares(ws, games, archive) -> int:
                 ws,
                 row,
                 dog_col,
-                format_period_compare(dog),
+                format_period_side(dog, _period_team(game, dog=True), _period_ml_odds(game, quote, dog=True)),
                 format_source_comment(dog_b, dog_c, dog_ml, dog=True),
                 PERIOD_DOG_HEADER,
             )

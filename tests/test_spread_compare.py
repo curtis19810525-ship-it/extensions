@@ -266,8 +266,8 @@ class SpreadCompareTest(unittest.TestCase):
             period = saved["時段觀察"]
             first = period.cell(3, 12).value
             second = period.cell(4, 12).value
-            self.assertIn("B 1過/0倒，100%，推薦", first)
-            self.assertIn("B 0過/1倒，0%，不推薦", second)
+            self.assertIn("B 1過/0倒，100%，推薦灰熊", first)
+            self.assertIn("B 0過/1倒，0%，不推薦灰熊", second)
             self.assertEqual(saved["盤口比對"]["A2"].value, "12-21 05:00")
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 2)
@@ -358,6 +358,44 @@ class SpreadCompareTest(unittest.TestCase):
     def test_empty_history_label(self):
         self.assertEqual(format_spread_compare(0, 0, 0.925), "尚無紀錄")
         self.assertEqual(format_moneyline_compare(0, 0, 0, 0), "尚無紀錄")
+
+    def test_period_recommendation_names_the_team(self):
+        from jiujiu_pick.spread_compare import format_period_side
+
+        favorite = format_period_side(
+            {
+                "B比對": "2過/0倒，100%，推薦",
+                "C比對": "1過/0倒，100%，推薦",
+                "獨贏比對": "A 1過/0倒，獨贏 1贏/0輸",
+                "獨贏勝": 1,
+                "獨贏敗": 0,
+            },
+            "黃蜂",
+            0.88,
+        )
+        dog = format_period_side(
+            {
+                "B比對": "0過/1倒，0%，不推薦",
+                "C比對": "0過/1倒，0%，不推薦",
+                "獨贏比對": "A 0過/1倒，獨贏 0贏/1輸",
+                "獨贏勝": 0,
+                "獨贏敗": 1,
+            },
+            "魔術",
+            0.97,
+        )
+        self.assertEqual(
+            favorite,
+            "B 2過/0倒，100%，推薦黃蜂\nC 1過/0倒，100%，推薦黃蜂\n獨贏 A 1過/0倒，獨贏 1贏/0輸，推薦黃蜂獨贏",
+        )
+        self.assertEqual(
+            dog,
+            "B 0過/1倒，0%，不推薦魔術\nC 0過/1倒，0%，不推薦魔術\n獨贏 A 0過/1倒，獨贏 0贏/1輸，不推薦魔術獨贏",
+        )
+        self.assertEqual(
+            format_period_side({"B比對": "尚無紀錄", "C比對": "尚無紀錄", "獨贏比對": "尚無紀錄"}, "黃蜂", 0.88),
+            "B 尚無紀錄\nC 尚無紀錄\n獨贏 尚無紀錄",
+        )
 
     def test_recalc_keeps_live_headers_and_fixes_plus_line(self):
         wb = Workbook()
