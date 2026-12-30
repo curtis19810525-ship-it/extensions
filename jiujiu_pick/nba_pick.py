@@ -938,6 +938,77 @@ def restore_period_team_headers(ws):
         if str(ws.cell(header, 3).value or "").strip() != away_text:
             ws.cell(header, 3, away_text)
             fixed += 1
+        _copy_header_style(ws, header, 3)
+    return fixed
+
+
+def _copy_header_style(ws, header, col):
+    _copy_header_style_from(ws, header, 2, col)
+
+
+def _copy_header_style_from(ws, header, source_col, col):
+    source = ws.cell(header, source_col)
+    target = ws.cell(header, col)
+    if source.font is not None:
+        target.font = copy(source.font)
+    if source.fill is not None and source.fill.patternType:
+        target.fill = copy(source.fill)
+    if source.alignment is not None:
+        target.alignment = copy(source.alignment)
+    if source.border is not None:
+        target.border = copy(source.border)
+
+
+def restore_blank_spread_headers(ws):
+    """「時間」列的讓分、受讓表頭若被清成空白，依該場最新盤口寫回隊名。"""
+    if ws is None:
+        return 0
+    fixed = 0
+    for block in _iter_game_blocks(ws):
+        title = str(ws.cell(block[0], 1).value or "")
+        home_name, away_name = teams_from_title(title)
+        header = None
+        pick_row = None
+        for row in block:
+            marker = str(ws.cell(row, 1).value or "").strip()
+            if marker == "時間" and header is None:
+                header = row
+            elif marker == PICK_LABEL and pick_row is None:
+                pick_row = row
+        if header is None:
+            continue
+        home = strip_role(ws.cell(header, 2).value) or header_club(home_name or "")
+        away = strip_role(ws.cell(header, 3).value) or header_club(away_name or "")
+        if not home or not away:
+            continue
+        end = pick_row or (block[-1] + 1)
+        for home_col, away_col, suffix in ((4, 5, ""), (6, 7, "B"), (8, 9, "C")):
+            home_header = ws.cell(header, home_col).value
+            away_header = ws.cell(header, away_col).value
+            if home_header not in (None, "") and away_header not in (None, ""):
+                continue
+            latest = _latest_pair(ws, header, end, home_col, away_col)
+            if latest is None:
+                continue
+            if _spread_cell(latest[0]) and not _spread_cell(latest[1]):
+                home_label, away_label = f"{home}讓分{suffix}", f"{away}受讓{suffix}"
+            elif _spread_cell(latest[1]) and not _spread_cell(latest[0]):
+                home_label, away_label = f"{home}受讓{suffix}", f"{away}讓分{suffix}"
+            else:
+                continue
+            style_col = home_col if home_header not in (None, "") else away_col
+            if home_header in (None, "") and away_header in (None, ""):
+                style_col = 2
+            if home_header in (None, ""):
+                ws.cell(header, home_col).value = home_label
+                _copy_header_style_from(ws, header, style_col, home_col)
+                fixed += 1
+            if away_header in (None, ""):
+                ws.cell(header, away_col).value = away_label
+                _copy_header_style_from(ws, header, style_col, away_col)
+                fixed += 1
+        if ws.cell(header, 3).fill.patternType is None:
+            _copy_header_style(ws, header, 3)
     return fixed
 
 
@@ -1512,6 +1583,100 @@ def _drop_rows_after(ws, last_kept):
                     ws.cell(row, col)
             ws.unmerge_cells(str(merged))
     ws.delete_rows(last_kept + 1, extra)
+
+
+def _shift_chart_rows(ws, deleted=None, insert_at=None, amount=0):
+    deleted = deleted or set()
+    for chart in getattr(ws, "_charts", []):
+        anchor_row = _chart_anchor_row(chart)
+        if not anchor_row:
+            continue
+        if deleted:
+            shift = sum(1 for row in deleted if row < anchor_row)
+            if shift:
+                _set_chart_anchor_row(chart, anchor_row - shift)
+        elif insert_at and amount and anchor_row >= insert_at:
+            _set_chart_anchor_row(chart, anchor_row + amount)
+
+
+def _release_merges(ws):
+    """先解開合併並把內容留在原格，刪列或插列後才能把合併移到新列號。"""
+    saved = []
+    for merged in list(ws.merged_cells.ranges):
+        saved.append((merged.min_row, merged.max_row, merged.min_col, merged.max_col))
+        for row in range(merged.min_row, merged.max_row + 1):
+            for col in range(merged.min_col, merged.max_col + 1):
+                ws.cell(row, col)
+        ws.unmerge_cells(str(merged))
+    return saved
+
+
+def _restore_merges(ws, saved, row_map):
+    last = ws.max_row or 0
+    for min_row, max_row, min_col, max_col in saved:
+        mapped = []
+        for row in range(min_row, max_row + 1):
+            new_row = row_map(row)
+            if new_row is None:
+                mapped = []
+                break
+            mapped.append(new_row)
+        if not mapped or min(mapped) < 1 or max(mapped) > last:
+            continue
+        if max(mapped) - min(mapped) + 1 != len(mapped):
+            continue
+        _hoist_merged_value(ws, min(mapped), max(mapped), min_col, max_col)
+        ws.merge_cells(
+            start_row=min(mapped),
+            start_column=min_col,
+            end_row=max(mapped),
+            end_column=max_col,
+        )
+
+
+def _delete_rows_keep_merges(ws, start, count):
+    """刪列時合併範圍跟著保留列移動，避免後面的「時間」列落到舊的筆記合併上。"""
+    if ws is None or count <= 0 or start < 1:
+        return
+    last = ws.max_row or 0
+    deleted = set(range(start, start + count))
+    saved = _release_merges(ws)
+    _shift_chart_rows(ws, deleted=deleted)
+    ws.delete_rows(start, count)
+
+    def row_map(row):
+        if row in deleted:
+            return None
+        if row > start + count - 1:
+            return row - count
+        return row
+
+    mapping = {}
+    for row in range(1, last + 1):
+        mapped = row_map(row)
+        if mapped is not None:
+            mapping[row] = mapped
+    _remap_validations(ws, mapping)
+    _restore_merges(ws, saved, row_map)
+
+
+def _insert_rows_keep_merges(ws, idx, amount):
+    """插入列時合併範圍跟著原本的列下移。"""
+    if ws is None or amount <= 0 or idx < 1:
+        return
+    last = ws.max_row or 0
+    saved = _release_merges(ws)
+    ws.insert_rows(idx, amount)
+    _shift_chart_rows(ws, insert_at=idx, amount=amount)
+
+    def row_map(row):
+        if row >= idx:
+            return row + amount
+        return row
+
+    mapping = {row: row_map(row) for row in range(1, last + 1)}
+    _remap_validations(ws, mapping)
+    _restore_merges(ws, saved, row_map)
 
 
 def _hoist_merged_value(ws, min_row, max_row, min_col, max_col):
@@ -2567,7 +2732,7 @@ def _merge_period_group(ws, group) -> int:
             row = _block_label_row(keeper_rows, ws, label)
             if row:
                 _unmerge_row(ws, row)
-        ws.insert_rows(anchor, len(missing))
+        _insert_rows_keep_merges(ws, anchor, len(missing))
         for offset, stamp in enumerate(missing):
             cells, height = quotes[stamp]["snap"]
             _write_snapshot(ws, anchor + offset, cells, height)
@@ -2597,7 +2762,7 @@ def _merge_period_group(ws, group) -> int:
                     ws.cell(pick_header, col, ws.cell(other_header, col).value)
     pick_row = _pick_value_row(ws, keeper_rows)
     if pick_row is None and pick_header:
-        ws.insert_rows(pick_header + 1, 1)
+        _insert_rows_keep_merges(ws, pick_header + 1, 1)
         pick_row = pick_header + 1
         keeper_rows = _refresh_block_rows(ws, newest_title)
     if pick_row:
@@ -2627,7 +2792,7 @@ def _merge_period_group(ws, group) -> int:
             continue
         for row in current:
             _unmerge_row(ws, row)
-        ws.delete_rows(current[0], len(current))
+        _delete_rows_keep_merges(ws, current[0], len(current))
         removed += 1
     if removed:
         repair_period_layout(ws)
@@ -3455,6 +3620,7 @@ def present_newest_first(wb, diary=None):
         if "賽事筆記" in names:
             restore_notes_from_archive(wb["時段觀察"], wb["賽事筆記"])
         restore_period_team_headers(wb["時段觀察"])
+        restore_blank_spread_headers(wb["時段觀察"])
 
 
 def update_note_archive(wb, game_notes):
