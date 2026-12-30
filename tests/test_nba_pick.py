@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 ROOT = Path(__file__).resolve().parents[1]
 PICK = ROOT / "jiujiu_pick" / "nba_pick.py"
@@ -2171,6 +2171,117 @@ class CompactBlankRowsTests(unittest.TestCase):
         self.assertEqual(period.cell(quote, 1).value, "12-28 12:01")
         anchor_row = pick._chart_anchor_row(period._charts[0])
         self.assertEqual(anchor_row, second)
+
+
+class HeaderKeepTests(unittest.TestCase):
+    def _game(self, period, title_row, title, home, away, home_spread, away_spread, stamp, line):
+        period.cell(title_row, 1, title)
+        period.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=8)
+        header = title_row + 1
+        labels = ["時間", f"{home}（主）", away, home_spread, away_spread, f"{home}讓分B", f"{away}受讓B"]
+        fill = PatternFill("solid", fgColor="DDEBF7")
+        for col, value in enumerate(labels, 1):
+            cell = period.cell(header, col, value)
+            cell.font = Font(bold=True, size=14)
+            if col > 1:
+                cell.fill = fill
+        period.cell(header + 1, 1, stamp)
+        period.cell(header + 1, 4, line)
+        period.cell(header + 1, 5, "0.95")
+        period.cell(header + 2, 1, "賽前預測")
+        for offset, label in enumerate(("賽前想法", "比賽結果", "賽後想法")):
+            row = header + 3 + offset
+            period.cell(row, 1, label)
+            period.cell(row, 2, label)
+            period.merge_cells(start_row=row, start_column=2, end_row=row, end_column=5)
+        return header + 6
+
+    def test_delete_keeps_later_spread_headers(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        self._game(
+            period, 1, "12-30 08:00  奧蘭多魔術 @ 夏洛特黃蜂(主)",
+            "黃蜂", "魔術", "黃蜂讓分", "魔術受讓", "12-29 12:02", "(1)0.95",
+        )
+        self._game(
+            period, 12, "12-30 08:10  洛杉磯快艇 @ 印第安納溜馬(主)",
+            "溜馬", "快艇", "溜馬讓分", "快艇受讓", "12-29 12:02", "(7+25)0.95",
+        )
+
+        pick._delete_rows_keep_merges(period, 1, 8)
+        pick.repair_period_layout(period)
+        pick.restore_period_team_headers(period)
+
+        header = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "時間" and period.cell(row, 2).value == "溜馬（主）"
+        )
+        self.assertEqual(period.cell(header, 3).value, "快艇")
+        self.assertEqual(period.cell(header, 4).value, "溜馬讓分")
+        self.assertEqual(period.cell(header, 5).value, "快艇受讓")
+        self.assertEqual(period.cell(header, 3).fill.patternType, "solid")
+        self.assertEqual(period.cell(header, 4).fill.patternType, "solid")
+        self.assertEqual(period.cell(header, 4).font.size, 14)
+
+    def test_insert_keeps_later_spread_headers(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        self._game(
+            period, 1, "12-30 08:00  奧蘭多魔術 @ 夏洛特黃蜂(主)",
+            "黃蜂", "魔術", "黃蜂讓分", "魔術受讓", "12-29 12:02", "(1)0.95",
+        )
+        self._game(
+            period, 12, "12-30 08:10  洛杉磯快艇 @ 印第安納溜馬(主)",
+            "溜馬", "快艇", "溜馬讓分", "快艇受讓", "12-29 12:02", "(7+25)0.95",
+        )
+
+        pick._insert_rows_keep_merges(period, 8, 3)
+        pick.repair_period_layout(period)
+        pick.restore_period_team_headers(period)
+
+        header = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "時間" and period.cell(row, 2).value == "溜馬（主）"
+        )
+        self.assertEqual(period.cell(header, 4).value, "溜馬讓分")
+        self.assertEqual(period.cell(header, 5).value, "快艇受讓")
+        note = next(
+            row for row in range(1, period.max_row + 1)
+            if period.cell(row, 1).value == "賽前想法" and period.cell(row, 2).value == "賽前想法"
+            and row > header
+        )
+        merged = [
+            item for item in period.merged_cells.ranges
+            if item.min_row == note and item.min_col == 2 and item.max_col == 5
+        ]
+        self.assertEqual(len(merged), 1)
+
+    def test_blank_spread_headers_are_rewritten_from_quotes(self):
+        wb = Workbook()
+        period = wb.active
+        period.title = "時段觀察"
+        period["A1"] = "12-30 08:10  洛杉磯快艇 @ 印第安納溜馬(主)"
+        period["A2"] = "時間"
+        period["B2"] = "溜馬（主）"
+        period["B2"].fill = PatternFill("solid", fgColor="DDEBF7")
+        period["B2"].font = Font(bold=True, size=14)
+        period["C2"] = "快艇"
+        period["F2"] = "溜馬讓分B"
+        period["G2"] = "快艇受讓B"
+        period["A3"] = "12-29 12:02"
+        period["D3"] = "(7+25)0.95"
+        period["E3"] = "0.95"
+        period["A4"] = "賽前預測"
+
+        pick.restore_blank_spread_headers(period)
+
+        self.assertEqual(period["D2"].value, "溜馬讓分")
+        self.assertEqual(period["E2"].value, "快艇受讓")
+        self.assertEqual(period["F2"].value, "溜馬讓分B")
+        self.assertEqual(period["C2"].fill.patternType, "solid")
+        self.assertEqual(period["D2"].font.size, 14)
 
 
 if __name__ == "__main__":
