@@ -39,8 +39,8 @@ PERIOD_COMPARE_HEADERS = (
     PERIOD_FAVORITE_HEADER,
     PERIOD_DOG_HEADER,
 ) + PERIOD_SPLIT_HEADERS
-PERIOD_COMPARE_WIDTH = 40
-PERIOD_COMPARE_HEIGHT = 72
+PERIOD_COMPARE_WIDTH = 48
+PERIOD_COMPARE_HEIGHT = 96
 PERIOD_COMPARE_FONT_SIZE = 16
 PERIOD_CHART_GAP = 6
 COVER_RANGE_MIN_DECIDED = 3
@@ -577,27 +577,97 @@ def _quote_odds(value):
     return parse_odds(value)
 
 
-def _book_cell(odds, groups, record) -> str:
-    return f"{show_odds(odds) or '尚無'}｜{_book_range_text(odds, groups)}\n{record or '尚無紀錄'}"
+def _book_cell(label, odds, groups, record) -> str:
+    return (
+        f"{label}\n"
+        f"{show_odds(odds) or '尚無'}｜{_book_range_text(odds, groups)}\n"
+        f"{record or '尚無紀錄'}"
+    )
+
+
+def _favorite_book_label(team, line, book) -> str:
+    if book == "ML":
+        return f"{team}獨贏"
+    parsed = parse_quote(line)
+    shown = _show_quote(parsed["spread_key"]) if parsed else ""
+    return f"{team}讓{shown}" if shown else f"{team}讓"
+
+
+def _dog_line_label(value) -> str:
+    text = normalize_quote(value)
+    matched = re.match(r"\(([+-]?\d+(?:\.\d+)?)([+-](?:25|50|75))?\)", text)
+    if matched:
+        points = matched.group(1)
+        suffix = matched.group(2) or ""
+        if not points.startswith(("+", "-")) and reverse_spread_key(value).startswith("(+"):
+            points = "+" + points.lstrip("+")
+        elif not points.startswith(("+", "-")):
+            reversed_key = reverse_spread_key(value)
+            if reversed_key:
+                return _show_quote(reversed_key)
+        return f"（{points}{suffix}）"
+    reversed_key = reverse_spread_key(value)
+    return _show_quote(reversed_key) if reversed_key else ""
+
+
+def _dog_book_label(team, line, book) -> str:
+    if book == "ML":
+        return f"{team}獨贏"
+    shown = _dog_line_label(line)
+    return f"{team}受讓{shown}" if shown else f"{team}受讓"
 
 
 def format_period_range_books(game, quote, archive) -> list:
     """盤口右側六欄：讓分方與受讓方的 B、C、獨贏各自一欄。"""
     favorite = compare_game(game, quote, archive)
     dog = compare_dog_game(game, quote, archive)
+    favorite_team = _period_team(game)
+    dog_team = _period_team(game, dog=True)
     favorite_b = _quote_odds(quote.get("讓分B"))
     favorite_c = _quote_odds(quote.get("讓分C"))
     favorite_ml = _period_ml_odds(game, quote)
+    dog_b_line = quote.get("B受讓") or dog_quote(quote.get("讓分B"), None) or reverse_spread_key(quote.get("讓分B"))
+    dog_c_line = quote.get("C受讓") or dog_quote(quote.get("讓分C"), None) or reverse_spread_key(quote.get("讓分C"))
     dog_b = _quote_odds(quote.get("B受讓"))
     dog_c = _quote_odds(quote.get("C受讓"))
     dog_ml = _period_ml_odds(game, quote, dog=True)
     return [
-        _book_cell(favorite_b, favorite_cover_groups(game, quote, archive, "B"), favorite.get("B比對")),
-        _book_cell(dog_b, dog_cover_groups(game, quote, archive, "B"), dog.get("B比對")),
-        _book_cell(favorite_c, favorite_cover_groups(game, quote, archive, "C"), favorite.get("C比對")),
-        _book_cell(dog_c, dog_cover_groups(game, quote, archive, "C"), dog.get("C比對")),
-        _book_cell(favorite_ml, favorite_cover_groups(game, quote, archive, "ML"), favorite.get("獨贏比對")),
-        _book_cell(dog_ml, dog_cover_groups(game, quote, archive, "ML"), dog.get("獨贏比對")),
+        _book_cell(
+            _favorite_book_label(favorite_team, quote.get("讓分B"), "B"),
+            favorite_b,
+            favorite_cover_groups(game, quote, archive, "B"),
+            favorite.get("B比對"),
+        ),
+        _book_cell(
+            _dog_book_label(dog_team, dog_b_line, "B"),
+            dog_b,
+            dog_cover_groups(game, quote, archive, "B"),
+            dog.get("B比對"),
+        ),
+        _book_cell(
+            _favorite_book_label(favorite_team, quote.get("讓分C"), "C"),
+            favorite_c,
+            favorite_cover_groups(game, quote, archive, "C"),
+            favorite.get("C比對"),
+        ),
+        _book_cell(
+            _dog_book_label(dog_team, dog_c_line, "C"),
+            dog_c,
+            dog_cover_groups(game, quote, archive, "C"),
+            dog.get("C比對"),
+        ),
+        _book_cell(
+            _favorite_book_label(favorite_team, None, "ML"),
+            favorite_ml,
+            favorite_cover_groups(game, quote, archive, "ML"),
+            favorite.get("獨贏比對"),
+        ),
+        _book_cell(
+            _dog_book_label(dog_team, None, "ML"),
+            dog_ml,
+            dog_cover_groups(game, quote, archive, "ML"),
+            dog.get("獨贏比對"),
+        ),
     ]
 
 

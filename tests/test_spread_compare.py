@@ -210,11 +210,13 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(period.cell(3, 12).value, period.cell(4, 12).value)
             self.assertTrue(period.cell(3, 12).alignment.wrap_text)
             self.assertEqual(period.cell(3, 12).alignment.horizontal, "left")
-            self.assertGreaterEqual(period.row_dimensions[3].height, 72)
-            self.assertLess(period.row_dimensions[3].height, 120)
+            self.assertGreaterEqual(period.row_dimensions[3].height, 96)
+            self.assertLess(period.row_dimensions[3].height, 140)
             self.assertEqual(period.cell(3, 12).font.size, 16)
-            self.assertEqual(period.column_dimensions["L"].width, 40)
-            self.assertEqual(period.column_dimensions["Q"].width, 40)
+            self.assertEqual(period.column_dimensions["L"].width, 48)
+            self.assertEqual(period.column_dimensions["Q"].width, 48)
+            self.assertIn("讓（", period.cell(3, 12).value)
+            self.assertIn("受讓", period.cell(3, 13).value)
         finally:
             os.unlink(handle.name)
 
@@ -703,7 +705,9 @@ class SpreadCompareTest(unittest.TestCase):
             saved = load_workbook(handle.name)["時段觀察"]
             favorite = saved.cell(3, 12).value
             dog = saved.cell(3, 13).value
+            self.assertIn("暴龍讓（5）", favorite)
             self.assertIn("0.98｜0.98 區間內", favorite)
+            self.assertIn("鵜鶘受讓（+5）", dog)
             self.assertIn("0.87｜", dog)
             self.assertEqual(saved["D3"].value, "(5+75)0.95")
             self.assertEqual(saved["F3"].value, "(5)0.98")
@@ -714,8 +718,8 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(saved["B7"].value, "尚未開賽")
             self.assertEqual(saved.column_dimensions["D"].width, 14)
             self.assertEqual(saved.row_dimensions[6].height, 48)
-            self.assertGreaterEqual(saved.row_dimensions[3].height, 72)
-            self.assertLess(saved.row_dimensions[3].height, 120)
+            self.assertGreaterEqual(saved.row_dimensions[3].height, 96)
+            self.assertLess(saved.row_dimensions[3].height, 140)
             self.assertEqual(saved.cell(2, 12).value, "B讓分方")
             self.assertEqual(saved.cell(2, 13).value, "B受讓方")
             self.assertEqual(saved.cell(2, 14).value, "C讓分方")
