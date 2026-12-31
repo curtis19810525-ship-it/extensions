@@ -117,6 +117,7 @@ THIN = Border(
     top=Side(style="thin", color="B0B0B0"),
     bottom=Side(style="thin", color="B0B0B0"),
 )
+SLOT_BOTTOM = Side(style="medium", color="1F4E3D")
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
 
@@ -1974,6 +1975,31 @@ def _book_line_text(game, quote, archive, role, book, first) -> tuple[str, str]:
     return format_book_lines(first, rows, odds_of, covered, groups, current, record), comment
 
 
+def _mark_slot_bottom(cell) -> None:
+    border = cell.border
+    cell.border = Border(
+        left=border.left,
+        right=border.right,
+        top=border.top,
+        bottom=SLOT_BOTTOM,
+    )
+
+
+def mark_period_slots(ws, games) -> None:
+    """每個抓取時段底下加一條分隔線，避免相鄰時間黏在一起。"""
+    for game in games:
+        header_row = game.get("欄名列")
+        if not header_row:
+            continue
+        last_col = _odds_block_end(ws, header_row)
+        for quote in game.get("quotes") or []:
+            row = quote.get("列")
+            if not row:
+                continue
+            for col in range(1, last_col + 1):
+                _mark_slot_bottom(ws.cell(row, col))
+
+
 def write_period_compares(ws, games, archive) -> int:
     """每一列盤口用自己的球頭查歷史。B、C、獨贏寫回原本的盤口格，第一行保留賠率。"""
     _clear_compare_columns(ws)
@@ -2009,6 +2035,7 @@ def write_period_compares(ws, games, archive) -> int:
             if wrote:
                 ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
                 written += 1
+    mark_period_slots(ws, games)
     return written
 
 

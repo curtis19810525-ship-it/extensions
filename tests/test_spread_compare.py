@@ -725,6 +725,9 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(saved.column_dimensions["F"].width, 38)
             self.assertEqual(saved.row_dimensions[6].height, 48)
             self.assertEqual(saved.row_dimensions[3].height, 84)
+            self.assertEqual(saved.cell(3, 1).border.bottom.style, "medium")
+            self.assertEqual(saved.cell(3, 6).border.bottom.style, "medium")
+            self.assertNotEqual(saved.cell(2, 1).border.bottom.style, "medium")
             self.assertIsNone(saved.cell(2, 12).value)
             self.assertIsNone(saved.cell(2, 13).value)
         finally:

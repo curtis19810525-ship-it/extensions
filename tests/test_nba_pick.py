@@ -1565,6 +1565,8 @@ class NoteDedupeTest(unittest.TestCase):
         pick.repair_period_layout(period)
 
         self.assertEqual(period.row_dimensions[3].height, 84)
+        self.assertEqual(period.cell(3, 1).border.bottom.style, "medium")
+        self.assertEqual(period.cell(3, 6).border.bottom.style, "medium")
         self.assertEqual(period.cell(3, 6).font.size, 16)
         self.assertTrue(period.cell(3, 6).alignment.wrap_text)
         self.assertEqual(period.cell(3, 6).alignment.horizontal, "left")
