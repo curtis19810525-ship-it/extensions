@@ -1564,9 +1564,10 @@ class NoteDedupeTest(unittest.TestCase):
 
         pick.repair_period_layout(period)
 
-        self.assertEqual(period.row_dimensions[3].height, 72)
+        self.assertEqual(period.row_dimensions[3].height, 220)
         self.assertEqual(period.cell(3, 12).font.size, 16)
         self.assertTrue(period.cell(3, 12).alignment.wrap_text)
+        self.assertEqual(period.cell(3, 12).alignment.horizontal, "left")
         self.assertFalse(period.cell(3, 4).alignment.wrap_text)
         self.assertIn("A1:L1", {str(item) for item in period.merged_cells.ranges})
 
