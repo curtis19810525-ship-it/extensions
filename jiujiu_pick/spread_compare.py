@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import statistics
 import sys
 from datetime import datetime
 from openpyxl import load_workbook
@@ -42,6 +43,8 @@ PERIOD_COMPARE_HEADERS = (
 PERIOD_COMPARE_WIDTH = 48
 PERIOD_COMPARE_HEIGHT = 96
 PERIOD_COMPARE_FONT_SIZE = 16
+PERIOD_BOOK_WIDTH = 38
+PERIOD_BOOK_HEIGHT = 84
 PERIOD_CHART_GAP = 6
 COVER_RANGE_MIN_DECIDED = 3
 
@@ -125,8 +128,20 @@ def _text(value) -> str:
     return str(value).strip()
 
 
+def quote_first_line(value) -> str:
+    """三行盤口只把第一行當成原本賠率。歷史判讀與抓取後的累積都只讀這一行。"""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool):
+        return str(value).strip()
+    if isinstance(value, (int, float)):
+        return show_odds(value) or str(value).strip()
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    return text.split("\n", 1)[0].strip()
+
+
 def normalize_quote(value) -> str:
-    text = _text(value)
+    text = quote_first_line(value)
     text = text.replace("（", "(").replace("）", ")").replace(" ", "")
     return text
 
@@ -472,7 +487,7 @@ def _book_range_text(current_odds, groups) -> str:
     return label
 
 
-def favorite_cover_groups(game, quote, archive, book: str) -> list:
+def favorite_book_rows(game, quote, archive, book: str) -> list:
     a_line = quote.get("讓分A")
     if not parse_quote(a_line):
         return []
@@ -480,11 +495,60 @@ def favorite_cover_groups(game, quote, archive, book: str) -> list:
         line = quote.get("讓分B")
         if not parse_quote(line):
             return []
-        rows = _range_rows(
+        return _range_rows(
             archive,
             game,
             lambda item: _same_spread(item.get("讓分A"), a_line) and _same_spread(item.get("讓分B"), line),
         )
+    if book == "C":
+        line = quote.get("讓分C")
+        if not parse_quote(line):
+            return []
+        return _range_rows(
+            archive,
+            game,
+            lambda item: _same_spread(item.get("讓分A"), a_line) and _same_spread(item.get("讓分C"), line),
+        )
+    return _range_rows(archive, game, lambda item: _same_spread(item.get("讓分A"), a_line))
+
+
+def dog_book_rows(game, quote, archive, book: str) -> list:
+    a_line = quote.get("A受讓") or reverse_spread_key(quote.get("讓分A"))
+    if not dog_spread_key(a_line) and not parse_quote(quote.get("讓分A")):
+        return []
+    a_key = dog_spread_key(a_line) or reverse_spread_key(quote.get("讓分A"))
+    if book == "B":
+        line = quote.get("B受讓") or dog_quote(quote.get("讓分B"), None)
+        line_key = dog_spread_key(line) or reverse_spread_key(quote.get("讓分B"))
+        if not line_key:
+            return []
+        return _range_rows(
+            archive,
+            game,
+            lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key
+            and (dog_spread_key(item.get("B受讓")) or reverse_spread_key(item.get("讓分B"))) == line_key,
+        )
+    if book == "C":
+        line = quote.get("C受讓") or dog_quote(quote.get("讓分C"), None)
+        line_key = dog_spread_key(line) or reverse_spread_key(quote.get("讓分C"))
+        if not line_key:
+            return []
+        return _range_rows(
+            archive,
+            game,
+            lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key
+            and (dog_spread_key(item.get("C受讓")) or reverse_spread_key(item.get("讓分C"))) == line_key,
+        )
+    return _range_rows(
+        archive,
+        game,
+        lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key,
+    )
+
+
+def favorite_cover_groups(game, quote, archive, book: str) -> list:
+    rows = favorite_book_rows(game, quote, archive, book)
+    if book == "B":
         return cover_odds_groups(
             rows,
             lambda item: _quote_odds(item.get("讓分B")),
@@ -492,21 +556,12 @@ def favorite_cover_groups(game, quote, archive, book: str) -> list:
             lambda item: is_miss(item.get("B結算")),
         )
     if book == "C":
-        line = quote.get("讓分C")
-        if not parse_quote(line):
-            return []
-        rows = _range_rows(
-            archive,
-            game,
-            lambda item: _same_spread(item.get("讓分A"), a_line) and _same_spread(item.get("讓分C"), line),
-        )
         return cover_odds_groups(
             rows,
             lambda item: _quote_odds(item.get("讓分C")),
             lambda item: is_cover(item.get("C結算")),
             lambda item: is_miss(item.get("C結算")),
         )
-    rows = _range_rows(archive, game, lambda item: _same_spread(item.get("讓分A"), a_line))
     favorite_home = game.get("讓分方") == "主"
     return cover_odds_groups(
         rows,
@@ -517,21 +572,8 @@ def favorite_cover_groups(game, quote, archive, book: str) -> list:
 
 
 def dog_cover_groups(game, quote, archive, book: str) -> list:
-    a_line = quote.get("A受讓") or reverse_spread_key(quote.get("讓分A"))
-    if not dog_spread_key(a_line) and not parse_quote(quote.get("讓分A")):
-        return []
-    a_key = dog_spread_key(a_line) or reverse_spread_key(quote.get("讓分A"))
+    rows = dog_book_rows(game, quote, archive, book)
     if book == "B":
-        line = quote.get("B受讓") or dog_quote(quote.get("讓分B"), None)
-        line_key = dog_spread_key(line) or reverse_spread_key(quote.get("讓分B"))
-        if not line_key:
-            return []
-        rows = _range_rows(
-            archive,
-            game,
-            lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key
-            and (dog_spread_key(item.get("B受讓")) or reverse_spread_key(item.get("讓分B"))) == line_key,
-        )
         return cover_odds_groups(
             rows,
             lambda item: parse_odds(item.get("B受讓")),
@@ -539,27 +581,12 @@ def dog_cover_groups(game, quote, archive, book: str) -> list:
             lambda item: is_cover(item.get("B結算")),
         )
     if book == "C":
-        line = quote.get("C受讓") or dog_quote(quote.get("讓分C"), None)
-        line_key = dog_spread_key(line) or reverse_spread_key(quote.get("讓分C"))
-        if not line_key:
-            return []
-        rows = _range_rows(
-            archive,
-            game,
-            lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key
-            and (dog_spread_key(item.get("C受讓")) or reverse_spread_key(item.get("讓分C"))) == line_key,
-        )
         return cover_odds_groups(
             rows,
             lambda item: parse_odds(item.get("C受讓")),
             lambda item: is_miss(item.get("C結算")),
             lambda item: is_cover(item.get("C結算")),
         )
-    rows = _range_rows(
-        archive,
-        game,
-        lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key,
-    )
     return cover_odds_groups(
         rows,
         lambda item: item.get("受讓方獨贏") or (
@@ -568,6 +595,42 @@ def dog_cover_groups(game, quote, archive, book: str) -> list:
         lambda item: item.get("獨贏") == "輸",
         lambda item: item.get("獨贏") == "贏",
     )
+
+
+def cover_sample(rows, odds_of, covered) -> tuple[int, float | None]:
+    """過盤場數與這些場次的賠率中位數。倒和走不算。同一場只算一次。"""
+    seen = set()
+    odds = []
+    for item in rows:
+        if not covered(item):
+            continue
+        marker = game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊")))
+        if marker in seen:
+            continue
+        seen.add(marker)
+        number = parse_odds(odds_of(item))
+        if number is None:
+            continue
+        odds.append(number)
+    if not odds:
+        return 0, None
+    return len(odds), float(statistics.median(odds))
+
+
+def format_book_lines(first, rows, odds_of, covered, groups, current_odds, record) -> str:
+    count, median = cover_sample(rows, odds_of, covered)
+    if count and median is not None:
+        middle = f"（{count}場）中間值{show_odds(median)}"
+    else:
+        middle = "尚無過盤場次"
+    position = cover_range_position(current_odds, groups)
+    if position:
+        middle = f"{middle}｜{position}"
+    elif groups:
+        middle = f"{middle}｜{format_cover_range(groups)}"
+    else:
+        middle = f"{middle}｜尚無過盤區間"
+    return f"{first}\n{middle}\n{record or '尚無紀錄'}"
 
 
 def _quote_odds(value):
@@ -1799,43 +1862,153 @@ def _book_comment(rows, book, dog=False) -> str:
     return "\n".join(lines)
 
 
+def _clear_compare_columns(ws) -> None:
+    """右側舊的讓分方、受讓方欄清掉。圖表輔助欄從第 40 欄開始，不清。"""
+    last_row = ws.max_row or 1
+    last_col = ws.max_column or 1
+    for row in range(1, last_row + 1):
+        if _text(ws.cell(row, 1).value) != "時間":
+            continue
+        for col in range(1, last_col + 1):
+            if _text(ws.cell(row, col).value) not in PERIOD_COMPARE_HEADERS:
+                continue
+            cursor = row
+            while cursor <= last_row:
+                marker = _text(ws.cell(cursor, 1).value)
+                if cursor > row and (_is_title(marker) or marker == "時間"):
+                    break
+                cell = ws.cell(cursor, col)
+                cell.value = None
+                cell.comment = None
+                cursor += 1
+
+
+def _book_columns(game, columns) -> list[tuple[int, str, str]]:
+    found = []
+    for book in ("B", "C"):
+        favorite_col = (columns.get("spread") or {}).get(book)
+        if favorite_col:
+            found.append((favorite_col, "favorite", book))
+        dog_col = (columns.get("recv") or {}).get(book)
+        if dog_col:
+            found.append((dog_col, "dog", book))
+    favorite_side = game.get("讓分方") or ""
+    for side, col in columns.get("ml") or []:
+        role = "favorite" if side == favorite_side else "dog"
+        found.append((col, role, "ML"))
+    return found
+
+
+def _write_book_cell(ws, row, col, text, comment_text, author) -> None:
+    cell = ws.cell(row, col)
+    bold = bool(cell.font and cell.font.bold)
+    cell.value = text
+    cell.font = Font(name="Microsoft JhengHei", size=PERIOD_COMPARE_FONT_SIZE, bold=bold)
+    cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    comment = Comment(comment_text, author)
+    comment.width = 280
+    comment.height = 160
+    cell.comment = comment
+
+
+def _favorite_book_odds(game, quote, book):
+    if book == "B":
+        return _quote_odds(quote.get("讓分B"))
+    if book == "C":
+        return _quote_odds(quote.get("讓分C"))
+    return _period_ml_odds(game, quote)
+
+
+def _dog_book_odds(game, quote, book):
+    if book == "B":
+        return parse_odds(quote.get("B受讓"))
+    if book == "C":
+        return parse_odds(quote.get("C受讓"))
+    return _period_ml_odds(game, quote, dog=True)
+
+
+def _book_line_text(game, quote, archive, role, book, first) -> tuple[str, str]:
+    if role == "favorite":
+        rows = favorite_book_rows(game, quote, archive, book)
+        groups = favorite_cover_groups(game, quote, archive, book)
+        current = _favorite_book_odds(game, quote, book)
+        if book == "B":
+            odds_of = lambda item: _quote_odds(item.get("讓分B"))
+            covered = lambda item: is_cover(item.get("B結算"))
+            record = compare_game(game, quote, archive).get("B比對")
+            comment = _book_comment(compare_sources(game, quote, archive)[0], "B")
+        elif book == "C":
+            odds_of = lambda item: _quote_odds(item.get("讓分C"))
+            covered = lambda item: is_cover(item.get("C結算"))
+            record = compare_game(game, quote, archive).get("C比對")
+            comment = _book_comment(compare_sources(game, quote, archive)[1], "C")
+        else:
+            favorite_home = game.get("讓分方") == "主"
+            odds_of = lambda item: item.get("獨贏主") if favorite_home else item.get("獨贏客")
+            covered = lambda item: item.get("獨贏") == "贏"
+            result = compare_game(game, quote, archive)
+            record = format_spread_compare(int(result.get("獨贏勝") or 0), int(result.get("獨贏敗") or 0), current)
+            comment = _book_comment(compare_sources(game, quote, archive)[2], "ML")
+    else:
+        rows = dog_book_rows(game, quote, archive, book)
+        groups = dog_cover_groups(game, quote, archive, book)
+        current = _dog_book_odds(game, quote, book)
+        if book == "B":
+            odds_of = lambda item: parse_odds(item.get("B受讓"))
+            covered = lambda item: is_miss(item.get("B結算"))
+            record = compare_dog_game(game, quote, archive).get("B比對")
+            comment = _book_comment(compare_dog_sources(game, quote, archive)[0], "B", dog=True)
+        elif book == "C":
+            odds_of = lambda item: parse_odds(item.get("C受讓"))
+            covered = lambda item: is_miss(item.get("C結算"))
+            record = compare_dog_game(game, quote, archive).get("C比對")
+            comment = _book_comment(compare_dog_sources(game, quote, archive)[1], "C", dog=True)
+        else:
+            odds_of = lambda item: item.get("受讓方獨贏") or (
+                item.get("獨贏客") if game.get("讓分方") == "主" else item.get("獨贏主")
+            )
+            covered = lambda item: item.get("獨贏") == "輸"
+            result = compare_dog_game(game, quote, archive)
+            record = format_spread_compare(int(result.get("獨贏勝") or 0), int(result.get("獨贏敗") or 0), current)
+            comment = _book_comment(compare_dog_sources(game, quote, archive)[2], "ML", dog=True)
+    return format_book_lines(first, rows, odds_of, covered, groups, current, record), comment
+
+
 def write_period_compares(ws, games, archive) -> int:
-    """每一列盤口用自己的球頭和水位查歷史。B、C、獨贏寫在盤口右側六欄。"""
-    col = _period_compare_column(ws)
-    targets = [col + offset for offset in range(len(PERIOD_SPLIT_HEADERS))]
-    for target in targets:
-        _clear_misplaced_compare(ws, target)
-        ws.column_dimensions[get_column_letter(target)].width = PERIOD_COMPARE_WIDTH
-    _shift_charts_after(ws, targets[-1] + 1 + PERIOD_CHART_GAP)
+    """每一列盤口用自己的球頭查歷史。B、C、獨贏寫回原本的盤口格，第一行保留賠率。"""
+    _clear_compare_columns(ws)
+    _shift_charts_after(ws, _period_compare_column(ws) + PERIOD_CHART_GAP)
     written = 0
-    header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for game in games:
         header_row = game.get("欄名列")
-        if header_row:
-            for target, title in zip(targets, PERIOD_SPLIT_HEADERS):
-                header = ws.cell(header_row, target, title)
-                header.font = COMPARE_HEADER_FONT
-                header.alignment = header_align
-                header.border = THIN
+        if not header_row:
+            continue
+        columns = _columns_from_header(
+            ws,
+            header_row,
+            game.get("客隊") or "",
+            game.get("主隊") or "",
+            game.get("讓分方") or "",
+        )
+        targets = _book_columns(game, columns)
+        for col, _role, _book in targets:
+            ws.column_dimensions[get_column_letter(col)].width = PERIOD_BOOK_WIDTH
         for quote in game.get("quotes") or []:
             row = quote.get("列")
             if not row:
                 continue
-            texts = format_period_range_books(game, quote, archive)
-            b_rows, c_rows, ml_rows = compare_sources(game, quote, archive)
-            dog_b, dog_c, dog_ml = compare_dog_sources(game, quote, archive)
-            comments = (
-                _book_comment(b_rows, "B"),
-                _book_comment(dog_b, "B", dog=True),
-                _book_comment(c_rows, "C"),
-                _book_comment(dog_c, "C", dog=True),
-                _book_comment(ml_rows, "ML"),
-                _book_comment(dog_ml, "ML", dog=True),
-            )
-            for target, text, comment, title in zip(targets, texts, comments, PERIOD_SPLIT_HEADERS):
-                _write_compare_cell(ws, row, target, text, comment, title)
-            ws.row_dimensions[row].height = compare_row_height(*texts)
-            written += 1
+            wrote = False
+            for col, role, book in targets:
+                first = quote_first_line(ws.cell(row, col).value)
+                if not first:
+                    continue
+                text, comment = _book_line_text(game, quote, archive, role, book, first)
+                author = {"B": "B盤", "C": "C盤", "ML": "獨贏"}[book]
+                _write_book_cell(ws, row, col, text, comment, author)
+                wrote = True
+            if wrote:
+                ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
+                written += 1
     return written
 
 

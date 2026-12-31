@@ -294,6 +294,7 @@ PERIOD_HELPER_COL = 40
 PERIOD_TITLE_HEIGHT = 36
 PERIOD_HEADER_HEIGHT = 24
 PERIOD_QUOTE_HEIGHT = 28
+PERIOD_BOOK_HEIGHT = 84
 PERIOD_CHART_POINTS = 7.5 / 2.54 * 72
 PERIOD_COMPARE_HEADERS = (
     "盤口比對",
@@ -3041,22 +3042,22 @@ def repair_period_layout(ws):
             elif label == "時間":
                 ws.row_dimensions[row].height = PERIOD_HEADER_HEIGHT
             elif _quote_key(ws.cell(row, 1).value, None):
-                compare_cols = []
-                if header:
-                    for col in range(1, last_col + 1):
-                        if str(ws.cell(header, col).value or "").strip() in PERIOD_COMPARE_HEADERS:
-                            compare_cols.append(col)
+                book_cols = []
+                for col in range(1, last_col + 1):
+                    if "\n" in str(ws.cell(row, col).value or ""):
+                        book_cols.append(col)
                 for col in range(1, last_col + 1):
                     cell = ws.cell(row, col)
                     alignment = copy(cell.alignment)
-                    alignment.wrap_text = bool(col in compare_cols and cell.value)
-                    if col in compare_cols and cell.value:
+                    alignment.wrap_text = bool(col in book_cols and cell.value)
+                    if col in book_cols and cell.value:
                         alignment.vertical = "center"
                         alignment.horizontal = "left"
-                        cell.font = Font(name="Microsoft JhengHei", size=16)
+                        bold = bool(cell.font and cell.font.bold)
+                        cell.font = Font(name="Microsoft JhengHei", size=16, bold=bold)
                     cell.alignment = alignment
-                if any(ws.cell(row, col).value for col in compare_cols):
-                    ws.row_dimensions[row].height = 96
+                if book_cols:
+                    ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
                 else:
                     ws.row_dimensions[row].height = PERIOD_QUOTE_HEIGHT
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
