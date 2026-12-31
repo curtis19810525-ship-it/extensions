@@ -3041,10 +3041,11 @@ def repair_period_layout(ws):
                     alignment.wrap_text = bool(col in compare_cols and cell.value)
                     if col in compare_cols and cell.value:
                         alignment.vertical = "center"
+                        alignment.horizontal = "left"
                         cell.font = Font(name="Microsoft JhengHei", size=16)
                     cell.alignment = alignment
                 if any(ws.cell(row, col).value for col in compare_cols):
-                    ws.row_dimensions[row].height = 72
+                    ws.row_dimensions[row].height = 220
                 else:
                     ws.row_dimensions[row].height = PERIOD_QUOTE_HEIGHT
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:

@@ -27,10 +27,12 @@ PERIOD_COMPARE_HEADER = "盤口比對"
 PERIOD_FAVORITE_HEADER = "讓分方"
 PERIOD_DOG_HEADER = "受讓方"
 PERIOD_COMPARE_HEADERS = (PERIOD_COMPARE_HEADER, PERIOD_FAVORITE_HEADER, PERIOD_DOG_HEADER)
-PERIOD_COMPARE_WIDTH = 54
-PERIOD_COMPARE_HEIGHT = 72
+PERIOD_COMPARE_WIDTH = 64
+PERIOD_COMPARE_HEIGHT = 220
 PERIOD_COMPARE_FONT_SIZE = 16
 PERIOD_CHART_GAP = 6
+PERIOD_COMPARE_SEPARATOR = "————"
+COVER_RANGE_MIN_DECIDED = 3
 
 ARCHIVE_HEADERS = (
     "開賽",
@@ -298,7 +300,7 @@ def _named_verdict(text: str, team: str, moneyline=False) -> str:
 
 
 def format_period_side(result: dict, team: str, ml_odds=None) -> str:
-    """時段觀察的讓分方、受讓方：推薦後面加上隊名，獨贏用該隊水位判斷。"""
+    """舊的三行比對。時段觀察改寫過盤區間後，測試仍用這個核對歷史紀錄。"""
     moneyline = result.get("獨贏比對") or "尚無紀錄"
     wins = result.get("獨贏勝")
     losses = result.get("獨贏敗")
@@ -321,6 +323,302 @@ def format_period_side(result: dict, team: str, ml_odds=None) -> str:
             "獨贏比對": _named_verdict(moneyline, team, moneyline=True),
         }
     )
+
+
+def show_odds(value) -> str:
+    number = parse_odds(value)
+    if number is None:
+        return ""
+    text = f"{number:.3f}".rstrip("0").rstrip(".")
+    if "." not in text:
+        return text + ".00" if number >= 1 or number == 0 else text
+    whole, frac = text.split(".", 1)
+    if len(frac) < 2:
+        frac = frac + "0"
+    return f"{whole}.{frac}"
+
+
+def _spread_label(value) -> str:
+    parsed = parse_quote(value)
+    if not parsed:
+        return ""
+    return f"{_fmt_points(parsed['points'])}{parsed['suffix']}"
+
+
+def _flow_label(value) -> str:
+    text = _text(value)
+    if "%" in text and "人" in text:
+        return f"金流{text}"
+    return "金流尚無"
+
+
+def _side_flow(game, quote, dog=False) -> str:
+    favorite_home = game.get("讓分方") == "主"
+    home_flow = quote.get("主金流")
+    away_flow = quote.get("客金流")
+    if dog:
+        return _flow_label(away_flow if favorite_home else home_flow)
+    return _flow_label(home_flow if favorite_home else away_flow)
+
+
+def _usable_archive_row(item) -> bool:
+    if _text(item.get("客隊")) == "主A" or _text(item.get("主隊")) == "主A":
+        return False
+    if item.get("客分") in ("", None) or item.get("主分") in ("", None):
+        return False
+    return _text(item.get("讓分方")) in ("主", "客")
+
+
+def _same_spread(left, right) -> bool:
+    left_key = parse_quote(left)
+    right_key = parse_quote(right)
+    return bool(left_key and right_key and left_key["spread_key"] == right_key["spread_key"])
+
+
+def _range_rows(archive, game, predicate) -> list:
+    current = game_key(game["開賽"], game["客隊"], game["主隊"])
+    rows = []
+    for item in archive:
+        if not _usable_archive_row(item):
+            continue
+        if game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊"))) == current:
+            continue
+        if predicate(item):
+            rows.append(item)
+    return rows
+
+
+def cover_odds_groups(rows, odds_of, covered, missed) -> list:
+    """同一個水位至少 3 筆已分出勝負，且過盤率高過打平線，才算過盤水位。"""
+    buckets = {}
+    for item in rows:
+        odds = parse_odds(odds_of(item))
+        if odds is None:
+            continue
+        key = round(odds, 3)
+        bucket = buckets.setdefault(key, {"covers": 0, "misses": 0, "games": set()})
+        marker = game_key(_text(item.get("開賽")), _text(item.get("客隊")), _text(item.get("主隊")))
+        if marker in bucket["games"]:
+            continue
+        bucket["games"].add(marker)
+        if covered(item):
+            bucket["covers"] += 1
+        elif missed(item):
+            bucket["misses"] += 1
+    groups = []
+    current = []
+    for odds in sorted(buckets):
+        covers = buckets[odds]["covers"]
+        misses = buckets[odds]["misses"]
+        decided = covers + misses
+        line = breakeven(odds)
+        high = (
+            decided >= COVER_RANGE_MIN_DECIDED
+            and line is not None
+            and (covers / decided) > line + 1e-9
+        )
+        if high:
+            current.append(odds)
+        elif current:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+def format_cover_range(groups) -> str:
+    if not groups:
+        return "尚無過盤區間"
+    parts = []
+    for group in groups:
+        if len(group) == 1 or abs(group[0] - group[-1]) < 1e-9:
+            parts.append(show_odds(group[0]))
+        else:
+            parts.append(f"{show_odds(group[0])}～{show_odds(group[-1])}")
+    return "、".join(parts)
+
+
+def cover_range_position(odds, groups) -> str:
+    number = parse_odds(odds)
+    if number is None or not groups:
+        return ""
+    for group in groups:
+        if group[0] - 1e-9 <= number <= group[-1] + 1e-9:
+            return "區間內"
+    if number < groups[0][0] - 1e-9:
+        return "低於區間"
+    if number > groups[-1][-1] + 1e-9:
+        return "高於區間"
+    return "不在區間"
+
+
+def _book_range_text(current_odds, groups) -> str:
+    label = format_cover_range(groups)
+    position = cover_range_position(current_odds, groups)
+    if position:
+        return f"{label} {position}"
+    return label
+
+
+def favorite_cover_groups(game, quote, archive, book: str) -> list:
+    a_line = quote.get("讓分A")
+    if not parse_quote(a_line):
+        return []
+    if book == "B":
+        line = quote.get("讓分B")
+        if not parse_quote(line):
+            return []
+        rows = _range_rows(
+            archive,
+            game,
+            lambda item: _same_spread(item.get("讓分A"), a_line) and _same_spread(item.get("讓分B"), line),
+        )
+        return cover_odds_groups(
+            rows,
+            lambda item: _quote_odds(item.get("讓分B")),
+            lambda item: is_cover(item.get("B結算")),
+            lambda item: is_miss(item.get("B結算")),
+        )
+    if book == "C":
+        line = quote.get("讓分C")
+        if not parse_quote(line):
+            return []
+        rows = _range_rows(
+            archive,
+            game,
+            lambda item: _same_spread(item.get("讓分A"), a_line) and _same_spread(item.get("讓分C"), line),
+        )
+        return cover_odds_groups(
+            rows,
+            lambda item: _quote_odds(item.get("讓分C")),
+            lambda item: is_cover(item.get("C結算")),
+            lambda item: is_miss(item.get("C結算")),
+        )
+    rows = _range_rows(archive, game, lambda item: _same_spread(item.get("讓分A"), a_line))
+    favorite_home = game.get("讓分方") == "主"
+    return cover_odds_groups(
+        rows,
+        lambda item: item.get("獨贏主") if favorite_home else item.get("獨贏客"),
+        lambda item: item.get("獨贏") == "贏",
+        lambda item: item.get("獨贏") == "輸",
+    )
+
+
+def dog_cover_groups(game, quote, archive, book: str) -> list:
+    a_line = quote.get("A受讓") or reverse_spread_key(quote.get("讓分A"))
+    if not dog_spread_key(a_line) and not parse_quote(quote.get("讓分A")):
+        return []
+    a_key = dog_spread_key(a_line) or reverse_spread_key(quote.get("讓分A"))
+    if book == "B":
+        line = quote.get("B受讓") or dog_quote(quote.get("讓分B"), None)
+        line_key = dog_spread_key(line) or reverse_spread_key(quote.get("讓分B"))
+        if not line_key:
+            return []
+        rows = _range_rows(
+            archive,
+            game,
+            lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key
+            and (dog_spread_key(item.get("B受讓")) or reverse_spread_key(item.get("讓分B"))) == line_key,
+        )
+        return cover_odds_groups(
+            rows,
+            lambda item: parse_odds(item.get("B受讓")),
+            lambda item: is_miss(item.get("B結算")),
+            lambda item: is_cover(item.get("B結算")),
+        )
+    if book == "C":
+        line = quote.get("C受讓") or dog_quote(quote.get("讓分C"), None)
+        line_key = dog_spread_key(line) or reverse_spread_key(quote.get("讓分C"))
+        if not line_key:
+            return []
+        rows = _range_rows(
+            archive,
+            game,
+            lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key
+            and (dog_spread_key(item.get("C受讓")) or reverse_spread_key(item.get("讓分C"))) == line_key,
+        )
+        return cover_odds_groups(
+            rows,
+            lambda item: parse_odds(item.get("C受讓")),
+            lambda item: is_miss(item.get("C結算")),
+            lambda item: is_cover(item.get("C結算")),
+        )
+    rows = _range_rows(
+        archive,
+        game,
+        lambda item: (dog_spread_key(item.get("A受讓")) or reverse_spread_key(item.get("讓分A"))) == a_key,
+    )
+    return cover_odds_groups(
+        rows,
+        lambda item: item.get("受讓方獨贏") or (
+            item.get("獨贏客") if game.get("讓分方") == "主" else item.get("獨贏主")
+        ),
+        lambda item: item.get("獨贏") == "輸",
+        lambda item: item.get("獨贏") == "贏",
+    )
+
+
+def _quote_odds(value):
+    parsed = parse_quote(value)
+    if parsed and parsed.get("odds") is not None:
+        return parsed["odds"]
+    return parse_odds(value)
+
+
+def format_period_range_side(game, quote, archive, dog=False) -> str:
+    """時段觀察的讓分方、受讓方：A 盤為基準，B、C、獨贏各自對過盤區間。"""
+    team = _period_team(game, dog=dog)
+    result = compare_dog_game(game, quote, archive) if dog else compare_game(game, quote, archive)
+    flow = _side_flow(game, quote, dog=dog)
+    if dog:
+        header = f"{team}受讓 {flow}"
+        b_line = quote.get("B受讓") or reverse_spread_key(quote.get("讓分B"))
+        c_line = quote.get("C受讓") or reverse_spread_key(quote.get("讓分C"))
+        b_odds = _quote_odds(quote.get("B受讓"))
+        c_odds = _quote_odds(quote.get("C受讓"))
+        ml_odds = _period_ml_odds(game, quote, dog=True)
+        b_groups = dog_cover_groups(game, quote, archive, "B")
+        c_groups = dog_cover_groups(game, quote, archive, "C")
+        ml_groups = dog_cover_groups(game, quote, archive, "ML")
+        b_head = f"B{team}受讓"
+        c_head = f"C{team}受讓"
+        ml_head = "獨贏受讓方"
+    else:
+        line = _spread_label(quote.get("讓分A"))
+        header = f"{team}讓{line} {flow}" if line else f"{team}讓 {flow}"
+        b_line = quote.get("讓分B")
+        c_line = quote.get("讓分C")
+        b_odds = _quote_odds(quote.get("讓分B"))
+        c_odds = _quote_odds(quote.get("讓分C"))
+        ml_odds = _period_ml_odds(game, quote)
+        b_groups = favorite_cover_groups(game, quote, archive, "B")
+        c_groups = favorite_cover_groups(game, quote, archive, "C")
+        ml_groups = favorite_cover_groups(game, quote, archive, "ML")
+        b_head = f"B{team}讓{_show_quote(parse_quote(b_line)['spread_key'])}" if parse_quote(b_line) else f"B{team}讓"
+        c_head = f"C{team}讓{_show_quote(parse_quote(c_line)['spread_key'])}" if parse_quote(c_line) else f"C{team}讓"
+        ml_head = "獨贏讓分方"
+    return "\n".join(
+        [
+            header,
+            f"{b_head}：{show_odds(b_odds) or '尚無'}｜{_book_range_text(b_odds, b_groups)}",
+            f"B紀錄 {result.get('B比對') or '尚無紀錄'}",
+            PERIOD_COMPARE_SEPARATOR,
+            f"{c_head}：{show_odds(c_odds) or '尚無'}｜{_book_range_text(c_odds, c_groups)}",
+            f"C紀錄 {result.get('C比對') or '尚無紀錄'}",
+            PERIOD_COMPARE_SEPARATOR,
+            f"{ml_head}：{show_odds(ml_odds) or '尚無'}｜{_book_range_text(ml_odds, ml_groups)}",
+            f"獨贏紀錄 {result.get('獨贏比對') or '尚無紀錄'}",
+        ]
+    )
+
+
+def compare_row_height(*texts) -> int:
+    lines = 1
+    width = max(4.0, float(PERIOD_COMPARE_WIDTH) - 1.0) * 11.0 / float(PERIOD_COMPARE_FONT_SIZE)
+    for text in texts:
+        lines = max(lines, _wrapped_lines(text, width))
+    return max(PERIOD_COMPARE_HEIGHT, lines * 22 + 12)
 
 
 def _period_team(game, dog=False) -> str:
@@ -559,6 +857,8 @@ def read_period_games(ws) -> list[dict]:
             if quote["讓分A"] or quote["讓分B"] or quote["讓分C"]:
                 quote["時間"] = _stamp(ws.cell(cursor, 1).value)
                 quote["列"] = cursor
+                quote["主金流"] = _text(ws.cell(cursor, 2).value)
+                quote["客金流"] = _text(ws.cell(cursor, 3).value)
                 quotes.append(quote)
             cursor += 1
         games.append(
@@ -1446,27 +1746,27 @@ def write_period_compares(ws, games, archive) -> int:
             row = quote.get("列")
             if not row:
                 continue
-            favorite = compare_game(game, quote, archive)
+            favorite_text = format_period_range_side(game, quote, archive)
+            dog_text = format_period_range_side(game, quote, archive, dog=True)
             b_rows, c_rows, ml_rows = compare_sources(game, quote, archive)
             _write_compare_cell(
                 ws,
                 row,
                 col,
-                format_period_side(favorite, _period_team(game), _period_ml_odds(game, quote)),
+                favorite_text,
                 format_source_comment(b_rows, c_rows, ml_rows),
                 PERIOD_FAVORITE_HEADER,
             )
-            dog = compare_dog_game(game, quote, archive)
             dog_b, dog_c, dog_ml = compare_dog_sources(game, quote, archive)
             _write_compare_cell(
                 ws,
                 row,
                 dog_col,
-                format_period_side(dog, _period_team(game, dog=True), _period_ml_odds(game, quote, dog=True)),
+                dog_text,
                 format_source_comment(dog_b, dog_c, dog_ml, dog=True),
                 PERIOD_DOG_HEADER,
             )
-            ws.row_dimensions[row].height = PERIOD_COMPARE_HEIGHT
+            ws.row_dimensions[row].height = compare_row_height(favorite_text, dog_text)
             written += 1
     return written
 

@@ -205,11 +205,14 @@ class SpreadCompareTest(unittest.TestCase):
             period = saved["時段觀察"]
             self.assertEqual(period.cell(2, 12).value, "讓分方")
             self.assertEqual(period.cell(2, 13).value, "受讓方")
-            self.assertIn("B ", period.cell(3, 12).value)
+            self.assertIn("B紀錄", period.cell(3, 12).value)
             self.assertEqual(period.cell(3, 12).value, period.cell(4, 12).value)
             self.assertTrue(period.cell(3, 12).alignment.wrap_text)
-            self.assertEqual(period.row_dimensions[3].height, 72)
+            self.assertEqual(period.cell(3, 12).alignment.horizontal, "left")
+            self.assertGreaterEqual(period.row_dimensions[3].height, 220)
             self.assertEqual(period.cell(3, 12).font.size, 16)
+            self.assertEqual(period.column_dimensions["L"].width, 64)
+            self.assertEqual(period.column_dimensions["M"].width, 64)
         finally:
             os.unlink(handle.name)
 
@@ -267,8 +270,10 @@ class SpreadCompareTest(unittest.TestCase):
             period = saved["時段觀察"]
             first = period.cell(3, 12).value
             second = period.cell(4, 12).value
-            self.assertIn("B 1過/0倒，100%，推薦灰熊", first)
-            self.assertIn("B 0過/1倒，0%，不推薦灰熊", second)
+            self.assertIn("B紀錄 1過/0倒，100%，推薦", first)
+            self.assertIn("B紀錄 0過/1倒，0%，不推薦", second)
+            self.assertIn("灰熊讓4-75", first)
+            self.assertIn("金流尚無", first)
             self.assertEqual(saved["盤口比對"]["A2"].value, "12-21 05:00")
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 2)
@@ -337,7 +342,7 @@ class SpreadCompareTest(unittest.TestCase):
             saved = load_workbook(handle.name)["時段觀察"]
             self.assertEqual(saved.cell(2, 12).value, "讓分方")
             self.assertEqual(saved.cell(2, 13).value, "受讓方")
-            self.assertIn("B ", saved.cell(3, 12).value)
+            self.assertIn("B紀錄", saved.cell(3, 12).value)
             self.assertEqual(saved.cell(2, 40).value, "主金流%")
             self.assertEqual(saved.cell(2, 41).value, "讓分A")
             self.assertIsNone(saved.cell(2, 42).value)
@@ -575,7 +580,8 @@ class SpreadCompareTest(unittest.TestCase):
             period = saved["時段觀察"]
             self.assertEqual(period.cell(2, 12).value, "讓分方")
             self.assertEqual(period.cell(2, 13).value, "受讓方")
-            self.assertIn("B ", period.cell(3, 13).value)
+            self.assertIn("受讓", period.cell(3, 13).value)
+            self.assertIn("B紀錄", period.cell(3, 13).value)
             self.assertEqual(period._charts[0].anchor._from.col, 19)
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 1)
@@ -592,6 +598,127 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(archive.cell(filled, headers.index("B受讓") + 1).value, "(+7)0.884")
             self.assertEqual(archive.cell(filled, headers.index("受讓方獨贏") + 1).value, "2.15")
             self.assertEqual(saved["盤口比對"].cell(1, 7).value, "B比對")
+        finally:
+            os.unlink(handle.name)
+
+    def test_cover_range_splits_when_middle_odds_is_short(self):
+        from jiujiu_pick.spread_compare import (
+            cover_odds_groups,
+            format_cover_range,
+            cover_range_position,
+        )
+
+        rows = []
+        # 0.90 三筆全過，0.91 只有一筆，0.92 三筆裡兩過一倒。
+        specs = [
+            ("12-01 08:00", 0.90, 110, 100),
+            ("12-02 08:00", 0.90, 111, 100),
+            ("12-03 08:00", 0.90, 112, 100),
+            ("12-04 08:00", 0.91, 110, 100),
+            ("12-05 08:00", 0.92, 110, 100),
+            ("12-06 08:00", 0.92, 111, 100),
+            ("12-07 08:00", 0.92, 100, 110),
+        ]
+        for start, odds, away, home in specs:
+            rows.append(_history_row(start, "湖人", "勇士", "(5.5)0.95", f"(5.5){odds}", "(6)0.90", "0.60", "1.40", away, home))
+        groups = cover_odds_groups(
+            rows,
+            lambda item: item.get("讓分B"),
+            lambda item: item.get("B結算") == "過" or str(item.get("B結算")).startswith("過"),
+            lambda item: item.get("B結算") == "倒" or str(item.get("B結算")).startswith("倒"),
+        )
+        self.assertEqual(format_cover_range(groups), "0.90、0.92")
+        self.assertEqual(cover_range_position(0.90, groups), "區間內")
+        self.assertEqual(cover_range_position(0.91, groups), "不在區間")
+        self.assertEqual(cover_range_position(1.01, [[1.018, 1.049]]), "低於區間")
+
+    def test_range_block_keeps_other_period_columns(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "12-28 08:00鵜鶘暴龍(主)"
+        headers = ["時間", "暴龍（主）", "鵜鶘", "暴龍讓分", "鵜鶘受讓", "暴龍讓分B", "鵜鶘受讓B", "暴龍讓分C", "鵜鶘受讓C", "暴龍獨贏", "鵜鶘獨贏"]
+        for col, header in enumerate(headers, 1):
+            ws.cell(2, col, header)
+        ws["A3"] = "12-28 20:19"
+        ws["B3"] = "62% 113人"
+        ws["C3"] = "38% 70人"
+        ws["D3"] = "(5+75)0.95"
+        ws["E3"] = 0.90
+        ws["F3"] = "(5)0.98"
+        ws["G3"] = 0.87
+        ws["H3"] = "(5.5)1.06"
+        ws["I3"] = 0.80
+        ws["J3"] = 0.52
+        ws["K3"] = 1.61
+        ws["A4"] = "賽前預測"
+        ws["E5"] = "暴龍讓5分"
+        ws["A6"] = "賽前想法"
+        ws["B6"] = "看好暴龍"
+        ws["A7"] = "比賽結果"
+        ws["B7"] = "尚未開賽"
+        ws.column_dimensions["D"].width = 14
+        ws.row_dimensions[6].height = 48
+
+        archive = wb.create_sheet("盤口累積")
+        archive_headers = [
+            "開賽", "客隊", "主隊", "讓分方", "第一次出現", "最後出現",
+            "讓分A", "讓分B", "讓分C", "A受讓", "B受讓", "C受讓", "受讓方獨贏",
+            "獨贏客", "獨贏主", "客分", "主分", "A結算", "B結算", "C結算", "獨贏",
+        ]
+        for col, header in enumerate(archive_headers, 1):
+            archive.cell(1, col, header)
+        history = [
+            ("12-01 08:00", 100, 110),
+            ("12-02 08:00", 101, 112),
+            ("12-03 08:00", 100, 108),
+            ("12-04 08:00", 110, 100),
+        ]
+        for offset, (start, away, home) in enumerate(history, 2):
+            values = [
+                start, "熱火", "魔術", "主", start, start,
+                "(5+75)0.95", "(5)0.98", "(5.5)1.06", "(+5-75)0.90", "(+5)0.87", "(+5.5)0.80", "1.61",
+                "1.61", "0.52", away, home, "", "", "", "",
+            ]
+            for col, value in enumerate(values, 1):
+                archive.cell(offset, col, value)
+        archive.cell(6, 1, "12-05 08:00")
+        archive.cell(6, 2, "主A")
+        archive.cell(6, 3, "魔術")
+        archive.cell(6, 4, "主")
+        archive.cell(6, 7, "(5+75)0.95")
+        archive.cell(6, 8, "(5)0.98")
+        archive.cell(6, 14, "1.61")
+        archive.cell(6, 15, "0.52")
+        archive.cell(6, 16, 90)
+        archive.cell(6, 17, 120)
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)["時段觀察"]
+            favorite = saved.cell(3, 12).value
+            dog = saved.cell(3, 13).value
+            self.assertIn("暴龍讓5+75 金流62% 113人", favorite)
+            self.assertIn("鵜鶘受讓 金流38% 70人", dog)
+            self.assertIn("B暴龍讓（5）：0.98｜0.98 區間內", favorite)
+            self.assertIn("B紀錄", favorite)
+            self.assertIn("————", favorite)
+            self.assertEqual(saved["D3"].value, "(5+75)0.95")
+            self.assertEqual(saved["F3"].value, "(5)0.98")
+            self.assertEqual(saved["B3"].value, "62% 113人")
+            self.assertEqual(saved["E5"].value, "暴龍讓5分")
+            self.assertEqual(saved["B6"].value, "看好暴龍")
+            self.assertEqual(saved["B7"].value, "尚未開賽")
+            self.assertEqual(saved.column_dimensions["D"].width, 14)
+            self.assertEqual(saved.row_dimensions[6].height, 48)
+            self.assertGreaterEqual(saved.row_dimensions[3].height, 220)
+            self.assertEqual(saved.cell(2, 12).value, "讓分方")
+            self.assertEqual(saved.cell(2, 13).value, "受讓方")
         finally:
             os.unlink(handle.name)
 
