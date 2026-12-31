@@ -62,6 +62,7 @@ DIARY_HEADER = "每日心得"
 DIARY_FILL = PatternFill(fill_type="solid", fgColor="D6EAF8")
 DIARY_ALIGN = Alignment(horizontal="left", vertical="center", wrap_text=True)
 THICK_BOTTOM = Side(style="thick", color="000000")
+SLOT_BOTTOM = Side(style="medium", color="1F4E3D")
 NOTE_HEADERS = ("每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 ARCHIVE_HEADERS = ("場次", "每日心得", "賽前想法", "賽前預測", "比賽結果", "預測結果", "賽後想法")
 DATE_AT_START = re.compile(r"^\s*(\d{1,2})-(\d{1,2})")
@@ -3060,6 +3061,15 @@ def repair_period_layout(ws):
                     ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
                 else:
                     ws.row_dimensions[row].height = PERIOD_QUOTE_HEIGHT
+                for col in range(1, last_col + 1):
+                    cell = ws.cell(row, col)
+                    border = cell.border
+                    cell.border = Border(
+                        left=border.left,
+                        right=border.right,
+                        top=border.top,
+                        bottom=SLOT_BOTTOM,
+                    )
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:
                 ws.row_dimensions[row].height = 48
     restore_period_menus(ws)
