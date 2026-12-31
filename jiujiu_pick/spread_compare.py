@@ -26,12 +26,23 @@ SHEET_SNAPSHOT = "NBA快照"
 PERIOD_COMPARE_HEADER = "盤口比對"
 PERIOD_FAVORITE_HEADER = "讓分方"
 PERIOD_DOG_HEADER = "受讓方"
-PERIOD_COMPARE_HEADERS = (PERIOD_COMPARE_HEADER, PERIOD_FAVORITE_HEADER, PERIOD_DOG_HEADER)
-PERIOD_COMPARE_WIDTH = 64
-PERIOD_COMPARE_HEIGHT = 220
+PERIOD_SPLIT_HEADERS = (
+    "B讓分方",
+    "B受讓方",
+    "C讓分方",
+    "C受讓方",
+    "獨贏讓分方",
+    "獨贏受讓方",
+)
+PERIOD_COMPARE_HEADERS = (
+    PERIOD_COMPARE_HEADER,
+    PERIOD_FAVORITE_HEADER,
+    PERIOD_DOG_HEADER,
+) + PERIOD_SPLIT_HEADERS
+PERIOD_COMPARE_WIDTH = 40
+PERIOD_COMPARE_HEIGHT = 72
 PERIOD_COMPARE_FONT_SIZE = 16
 PERIOD_CHART_GAP = 6
-PERIOD_COMPARE_SEPARATOR = "————"
 COVER_RANGE_MIN_DECIDED = 3
 
 ARCHIVE_HEADERS = (
@@ -566,51 +577,35 @@ def _quote_odds(value):
     return parse_odds(value)
 
 
+def _book_cell(odds, groups, record) -> str:
+    return f"{show_odds(odds) or '尚無'}｜{_book_range_text(odds, groups)}\n{record or '尚無紀錄'}"
+
+
+def format_period_range_books(game, quote, archive) -> list:
+    """盤口右側六欄：讓分方與受讓方的 B、C、獨贏各自一欄。"""
+    favorite = compare_game(game, quote, archive)
+    dog = compare_dog_game(game, quote, archive)
+    favorite_b = _quote_odds(quote.get("讓分B"))
+    favorite_c = _quote_odds(quote.get("讓分C"))
+    favorite_ml = _period_ml_odds(game, quote)
+    dog_b = _quote_odds(quote.get("B受讓"))
+    dog_c = _quote_odds(quote.get("C受讓"))
+    dog_ml = _period_ml_odds(game, quote, dog=True)
+    return [
+        _book_cell(favorite_b, favorite_cover_groups(game, quote, archive, "B"), favorite.get("B比對")),
+        _book_cell(dog_b, dog_cover_groups(game, quote, archive, "B"), dog.get("B比對")),
+        _book_cell(favorite_c, favorite_cover_groups(game, quote, archive, "C"), favorite.get("C比對")),
+        _book_cell(dog_c, dog_cover_groups(game, quote, archive, "C"), dog.get("C比對")),
+        _book_cell(favorite_ml, favorite_cover_groups(game, quote, archive, "ML"), favorite.get("獨贏比對")),
+        _book_cell(dog_ml, dog_cover_groups(game, quote, archive, "ML"), dog.get("獨贏比對")),
+    ]
+
+
 def format_period_range_side(game, quote, archive, dog=False) -> str:
-    """時段觀察的讓分方、受讓方：A 盤為基準，B、C、獨贏各自對過盤區間。"""
-    team = _period_team(game, dog=dog)
-    result = compare_dog_game(game, quote, archive) if dog else compare_game(game, quote, archive)
-    flow = _side_flow(game, quote, dog=dog)
-    if dog:
-        header = f"{team}受讓 {flow}"
-        b_line = quote.get("B受讓") or reverse_spread_key(quote.get("讓分B"))
-        c_line = quote.get("C受讓") or reverse_spread_key(quote.get("讓分C"))
-        b_odds = _quote_odds(quote.get("B受讓"))
-        c_odds = _quote_odds(quote.get("C受讓"))
-        ml_odds = _period_ml_odds(game, quote, dog=True)
-        b_groups = dog_cover_groups(game, quote, archive, "B")
-        c_groups = dog_cover_groups(game, quote, archive, "C")
-        ml_groups = dog_cover_groups(game, quote, archive, "ML")
-        b_head = f"B{team}受讓"
-        c_head = f"C{team}受讓"
-        ml_head = "獨贏受讓方"
-    else:
-        line = _spread_label(quote.get("讓分A"))
-        header = f"{team}讓{line} {flow}" if line else f"{team}讓 {flow}"
-        b_line = quote.get("讓分B")
-        c_line = quote.get("讓分C")
-        b_odds = _quote_odds(quote.get("讓分B"))
-        c_odds = _quote_odds(quote.get("讓分C"))
-        ml_odds = _period_ml_odds(game, quote)
-        b_groups = favorite_cover_groups(game, quote, archive, "B")
-        c_groups = favorite_cover_groups(game, quote, archive, "C")
-        ml_groups = favorite_cover_groups(game, quote, archive, "ML")
-        b_head = f"B{team}讓{_show_quote(parse_quote(b_line)['spread_key'])}" if parse_quote(b_line) else f"B{team}讓"
-        c_head = f"C{team}讓{_show_quote(parse_quote(c_line)['spread_key'])}" if parse_quote(c_line) else f"C{team}讓"
-        ml_head = "獨贏讓分方"
-    return "\n".join(
-        [
-            header,
-            f"{b_head}：{show_odds(b_odds) or '尚無'}｜{_book_range_text(b_odds, b_groups)}",
-            f"B紀錄 {result.get('B比對') or '尚無紀錄'}",
-            PERIOD_COMPARE_SEPARATOR,
-            f"{c_head}：{show_odds(c_odds) or '尚無'}｜{_book_range_text(c_odds, c_groups)}",
-            f"C紀錄 {result.get('C比對') or '尚無紀錄'}",
-            PERIOD_COMPARE_SEPARATOR,
-            f"{ml_head}：{show_odds(ml_odds) or '尚無'}｜{_book_range_text(ml_odds, ml_groups)}",
-            f"獨贏紀錄 {result.get('獨贏比對') or '尚無紀錄'}",
-        ]
-    )
+    """保留舊的單欄文字，方便對照 B、C、獨贏是否仍各自判定。"""
+    books = format_period_range_books(game, quote, archive)
+    chosen = books[1::2] if dog else books[0::2]
+    return "\n".join(chosen)
 
 
 def compare_row_height(*texts) -> int:
@@ -1723,21 +1718,31 @@ def fit_thought_rows(ws) -> int:
     return fitted
 
 
+def _book_comment(rows, book, dog=False) -> str:
+    title = {"B": "B 來源", "C": "C 來源", "ML": "獨贏來源"}[book]
+    lines = [title]
+    if not rows:
+        lines.append("尚無歷史比賽")
+    else:
+        ordered = sorted(rows, key=lambda item: _text(item.get("開賽")))
+        lines.extend(format_source_line(item, book, dog=dog) for item in ordered)
+    return "\n".join(lines)
+
+
 def write_period_compares(ws, games, archive) -> int:
-    """每一列盤口用自己的球頭和水位查歷史。讓分方寫在右側，受讓方再右一欄。"""
+    """每一列盤口用自己的球頭和水位查歷史。B、C、獨贏寫在盤口右側六欄。"""
     col = _period_compare_column(ws)
-    dog_col = col + 1
-    _clear_misplaced_compare(ws, col)
-    _clear_misplaced_compare(ws, dog_col)
-    for target in (col, dog_col):
+    targets = [col + offset for offset in range(len(PERIOD_SPLIT_HEADERS))]
+    for target in targets:
+        _clear_misplaced_compare(ws, target)
         ws.column_dimensions[get_column_letter(target)].width = PERIOD_COMPARE_WIDTH
-    _shift_charts_after(ws, dog_col + 1 + PERIOD_CHART_GAP)
+    _shift_charts_after(ws, targets[-1] + 1 + PERIOD_CHART_GAP)
     written = 0
     header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for game in games:
         header_row = game.get("欄名列")
         if header_row:
-            for target, title in ((col, PERIOD_FAVORITE_HEADER), (dog_col, PERIOD_DOG_HEADER)):
+            for target, title in zip(targets, PERIOD_SPLIT_HEADERS):
                 header = ws.cell(header_row, target, title)
                 header.font = COMPARE_HEADER_FONT
                 header.alignment = header_align
@@ -1746,27 +1751,20 @@ def write_period_compares(ws, games, archive) -> int:
             row = quote.get("列")
             if not row:
                 continue
-            favorite_text = format_period_range_side(game, quote, archive)
-            dog_text = format_period_range_side(game, quote, archive, dog=True)
+            texts = format_period_range_books(game, quote, archive)
             b_rows, c_rows, ml_rows = compare_sources(game, quote, archive)
-            _write_compare_cell(
-                ws,
-                row,
-                col,
-                favorite_text,
-                format_source_comment(b_rows, c_rows, ml_rows),
-                PERIOD_FAVORITE_HEADER,
-            )
             dog_b, dog_c, dog_ml = compare_dog_sources(game, quote, archive)
-            _write_compare_cell(
-                ws,
-                row,
-                dog_col,
-                dog_text,
-                format_source_comment(dog_b, dog_c, dog_ml, dog=True),
-                PERIOD_DOG_HEADER,
+            comments = (
+                _book_comment(b_rows, "B"),
+                _book_comment(dog_b, "B", dog=True),
+                _book_comment(c_rows, "C"),
+                _book_comment(dog_c, "C", dog=True),
+                _book_comment(ml_rows, "ML"),
+                _book_comment(dog_ml, "ML", dog=True),
             )
-            ws.row_dimensions[row].height = compare_row_height(favorite_text, dog_text)
+            for target, text, comment, title in zip(targets, texts, comments, PERIOD_SPLIT_HEADERS):
+                _write_compare_cell(ws, row, target, text, comment, title)
+            ws.row_dimensions[row].height = compare_row_height(*texts)
             written += 1
     return written
 

@@ -295,6 +295,17 @@ PERIOD_TITLE_HEIGHT = 36
 PERIOD_HEADER_HEIGHT = 24
 PERIOD_QUOTE_HEIGHT = 28
 PERIOD_CHART_POINTS = 7.5 / 2.54 * 72
+PERIOD_COMPARE_HEADERS = (
+    "盤口比對",
+    "讓分方",
+    "受讓方",
+    "B讓分方",
+    "B受讓方",
+    "C讓分方",
+    "C受讓方",
+    "獨贏讓分方",
+    "獨贏受讓方",
+)
 
 
 def display_club(name) -> str:
@@ -2840,7 +2851,7 @@ def _period_last_col(ws):
         if str(ws.cell(row, 1).value or "").strip() != "時間":
             continue
         for col in range(1, max_col + 1):
-            if str(ws.cell(row, col).value or "").strip() in ("盤口比對", "讓分方", "受讓方"):
+            if str(ws.cell(row, col).value or "").strip() in PERIOD_COMPARE_HEADERS:
                 last = max(last, col)
     return max(last, 2)
 
@@ -3033,7 +3044,7 @@ def repair_period_layout(ws):
                 compare_cols = []
                 if header:
                     for col in range(1, last_col + 1):
-                        if str(ws.cell(header, col).value or "").strip() in ("盤口比對", "讓分方", "受讓方"):
+                        if str(ws.cell(header, col).value or "").strip() in PERIOD_COMPARE_HEADERS:
                             compare_cols.append(col)
                 for col in range(1, last_col + 1):
                     cell = ws.cell(row, col)
@@ -3045,7 +3056,7 @@ def repair_period_layout(ws):
                         cell.font = Font(name="Microsoft JhengHei", size=16)
                     cell.alignment = alignment
                 if any(ws.cell(row, col).value for col in compare_cols):
-                    ws.row_dimensions[row].height = 220
+                    ws.row_dimensions[row].height = 72
                 else:
                     ws.row_dimensions[row].height = PERIOD_QUOTE_HEIGHT
             elif label == "" and row > 1 and str(ws.cell(row - 1, 1).value or "").strip() == PICK_LABEL:

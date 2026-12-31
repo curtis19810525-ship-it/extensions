@@ -203,16 +203,18 @@ class SpreadCompareTest(unittest.TestCase):
             headers = [archive.cell(1, col).value for col in range(1, 22)]
             self.assertEqual(archive.cell(2, headers.index("A結算") + 1).value, "過")
             period = saved["時段觀察"]
-            self.assertEqual(period.cell(2, 12).value, "讓分方")
-            self.assertEqual(period.cell(2, 13).value, "受讓方")
-            self.assertIn("B紀錄", period.cell(3, 12).value)
+            self.assertEqual(period.cell(2, 12).value, "B讓分方")
+            self.assertEqual(period.cell(2, 13).value, "B受讓方")
+            self.assertEqual(period.cell(2, 17).value, "獨贏受讓方")
+            self.assertIn("｜", period.cell(3, 12).value)
             self.assertEqual(period.cell(3, 12).value, period.cell(4, 12).value)
             self.assertTrue(period.cell(3, 12).alignment.wrap_text)
             self.assertEqual(period.cell(3, 12).alignment.horizontal, "left")
-            self.assertGreaterEqual(period.row_dimensions[3].height, 220)
+            self.assertGreaterEqual(period.row_dimensions[3].height, 72)
+            self.assertLess(period.row_dimensions[3].height, 120)
             self.assertEqual(period.cell(3, 12).font.size, 16)
-            self.assertEqual(period.column_dimensions["L"].width, 64)
-            self.assertEqual(period.column_dimensions["M"].width, 64)
+            self.assertEqual(period.column_dimensions["L"].width, 40)
+            self.assertEqual(period.column_dimensions["Q"].width, 40)
         finally:
             os.unlink(handle.name)
 
@@ -270,16 +272,15 @@ class SpreadCompareTest(unittest.TestCase):
             period = saved["時段觀察"]
             first = period.cell(3, 12).value
             second = period.cell(4, 12).value
-            self.assertIn("B紀錄 1過/0倒，100%，推薦", first)
-            self.assertIn("B紀錄 0過/1倒，0%，不推薦", second)
-            self.assertIn("灰熊讓4-75", first)
-            self.assertIn("金流尚無", first)
+            self.assertIn("1過/0倒，100%，推薦", first)
+            self.assertIn("0過/1倒，0%，不推薦", second)
+            self.assertEqual(saved["時段觀察"].cell(2, 12).value, "B讓分方")
             self.assertEqual(saved["盤口比對"]["A2"].value, "12-21 05:00")
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 2)
             saved = load_workbook(handle.name)
-            self.assertEqual(saved["時段觀察"].cell(2, 12).value, "讓分方")
-            self.assertEqual(saved["時段觀察"].cell(2, 13).value, "受讓方")
+            self.assertEqual(saved["時段觀察"].cell(2, 12).value, "B讓分方")
+            self.assertEqual(saved["時段觀察"].cell(2, 13).value, "B受讓方")
             self.assertEqual(saved["時段觀察"].cell(3, 12).value, first)
             comment = saved["時段觀察"].cell(3, 12).comment
             self.assertIsNotNone(comment)
@@ -340,9 +341,9 @@ class SpreadCompareTest(unittest.TestCase):
             from openpyxl import load_workbook
 
             saved = load_workbook(handle.name)["時段觀察"]
-            self.assertEqual(saved.cell(2, 12).value, "讓分方")
-            self.assertEqual(saved.cell(2, 13).value, "受讓方")
-            self.assertIn("B紀錄", saved.cell(3, 12).value)
+            self.assertEqual(saved.cell(2, 12).value, "B讓分方")
+            self.assertEqual(saved.cell(2, 13).value, "B受讓方")
+            self.assertIn("｜", saved.cell(3, 12).value)
             self.assertEqual(saved.cell(2, 40).value, "主金流%")
             self.assertEqual(saved.cell(2, 41).value, "讓分A")
             self.assertIsNone(saved.cell(2, 42).value)
@@ -578,15 +579,14 @@ class SpreadCompareTest(unittest.TestCase):
 
             saved = load_workbook(handle.name)
             period = saved["時段觀察"]
-            self.assertEqual(period.cell(2, 12).value, "讓分方")
-            self.assertEqual(period.cell(2, 13).value, "受讓方")
-            self.assertIn("受讓", period.cell(3, 13).value)
-            self.assertIn("B紀錄", period.cell(3, 13).value)
-            self.assertEqual(period._charts[0].anchor._from.col, 19)
+            self.assertEqual(period.cell(2, 12).value, "B讓分方")
+            self.assertEqual(period.cell(2, 13).value, "B受讓方")
+            self.assertIn("｜", period.cell(3, 13).value)
+            self.assertEqual(period._charts[0].anchor._from.col, 23)
             again = update_workbook(handle.name)
             self.assertEqual(again["period_rows"], 1)
             saved = load_workbook(handle.name)
-            self.assertEqual(saved["時段觀察"]._charts[0].anchor._from.col, 19)
+            self.assertEqual(saved["時段觀察"]._charts[0].anchor._from.col, 23)
             archive = saved["盤口累積"]
             headers = [archive.cell(1, col).value for col in range(1, 22)]
             filled = None
@@ -703,22 +703,23 @@ class SpreadCompareTest(unittest.TestCase):
             saved = load_workbook(handle.name)["時段觀察"]
             favorite = saved.cell(3, 12).value
             dog = saved.cell(3, 13).value
-            self.assertIn("暴龍讓5+75 金流62% 113人", favorite)
-            self.assertIn("鵜鶘受讓 金流38% 70人", dog)
-            self.assertIn("B暴龍讓（5）：0.98｜0.98 區間內", favorite)
-            self.assertIn("B紀錄", favorite)
-            self.assertIn("————", favorite)
+            self.assertIn("0.98｜0.98 區間內", favorite)
+            self.assertIn("0.87｜", dog)
             self.assertEqual(saved["D3"].value, "(5+75)0.95")
             self.assertEqual(saved["F3"].value, "(5)0.98")
+            self.assertEqual(saved["G3"].value, 0.87)
             self.assertEqual(saved["B3"].value, "62% 113人")
             self.assertEqual(saved["E5"].value, "暴龍讓5分")
             self.assertEqual(saved["B6"].value, "看好暴龍")
             self.assertEqual(saved["B7"].value, "尚未開賽")
             self.assertEqual(saved.column_dimensions["D"].width, 14)
             self.assertEqual(saved.row_dimensions[6].height, 48)
-            self.assertGreaterEqual(saved.row_dimensions[3].height, 220)
-            self.assertEqual(saved.cell(2, 12).value, "讓分方")
-            self.assertEqual(saved.cell(2, 13).value, "受讓方")
+            self.assertGreaterEqual(saved.row_dimensions[3].height, 72)
+            self.assertLess(saved.row_dimensions[3].height, 120)
+            self.assertEqual(saved.cell(2, 12).value, "B讓分方")
+            self.assertEqual(saved.cell(2, 13).value, "B受讓方")
+            self.assertEqual(saved.cell(2, 14).value, "C讓分方")
+            self.assertEqual(saved.cell(2, 16).value, "獨贏讓分方")
         finally:
             os.unlink(handle.name)
 
