@@ -738,6 +738,7 @@ class SpreadCompareTest(unittest.TestCase):
         ws = wb.active
         ws.title = "時段觀察"
         ws["A1"] = "最近三天（2026-01-01～2026-01-02）。日期由新到舊"
+        ws.freeze_panes = "B3"
         ws["A3"] = "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
         ws["A4"] = "時間"
         ws["D4"] = "活塞讓分"
@@ -773,6 +774,8 @@ class SpreadCompareTest(unittest.TestCase):
             saved = load_workbook(handle.name)["時段觀察"]
             self.assertEqual(saved["A2"].value, "場次目錄")
             self.assertEqual(saved["A3"].value, "1/2")
+            self.assertIsNone(saved.freeze_panes)
+            self.assertIsNone(saved.sheet_view.pane)
             self.assertEqual(saved["A4"].value, "08:30  奧蘭多魔術 @ 底特律活塞(主)")
             self.assertEqual(saved["A5"].value, "1/1")
             self.assertEqual(saved["A6"].value, "02:00  聖安東尼奧馬刺 @ 夏洛特黃蜂(主)")

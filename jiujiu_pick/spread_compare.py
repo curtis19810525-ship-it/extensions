@@ -19,6 +19,7 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.hyperlink import Hyperlink
+from openpyxl.worksheet.views import Selection
 
 SHEET_PERIOD = "時段觀察"
 SHEET_NOTES = "賽事筆記"
@@ -2293,6 +2294,11 @@ def update_wb(wb) -> dict:
     fit_thought_rows(wb[SHEET_PERIOD])
     period_rows = write_period_compares(wb[SHEET_PERIOD], games, archive)
     write_period_menu(wb[SHEET_PERIOD])
+    # 凍結時手機 Excel 只移動游標，畫面不會捲回目錄。
+    period_ws = wb[SHEET_PERIOD]
+    period_ws.freeze_panes = None
+    period_ws.sheet_view.pane = None
+    period_ws.sheet_view.selection = [Selection(activeCell="A1", sqref="A1")]
     chart_cols = sorted({
         _chart_anchor_col(chart)
         for chart in wb[SHEET_PERIOD]._charts
