@@ -2847,7 +2847,7 @@ def _period_last_col(ws):
         last = max(last, merged.max_col)
     for row in ws.iter_rows(min_row=1, max_row=ws.max_row or 1, max_col=max_col):
         for cell in row:
-            if cell.value not in (None, ""):
+            if cell.value not in (None, "") and str(cell.value).strip() != "回目錄":
                 last = max(last, cell.column)
     for row in range(1, (ws.max_row or 1) + 1):
         if str(ws.cell(row, 1).value or "").strip() != "時間":
@@ -2973,18 +2973,25 @@ def repair_period_layout(ws):
         title_cell = ws.cell(title_row, 1)
         if not str(title_cell.value or "").strip():
             for col in range(2, last_col + 1):
-                if str(ws.cell(title_row, col).value or "").strip():
+                text = str(ws.cell(title_row, col).value or "").strip()
+                if text and text != "回目錄":
                     title_cell.value = ws.cell(title_row, col).value
                     break
         fill = copy(title_cell.fill)
         font = copy(title_cell.font)
-        for col in range(1, last_col + 1):
+        back_col = None
+        for col in range(2, last_col + 2):
+            if str(ws.cell(title_row, col).value or "").strip() == "回目錄":
+                back_col = col
+                break
+        merge_end = back_col - 1 if back_col else last_col
+        for col in range(1, merge_end + 1):
             cell = ws.cell(title_row, col)
             if col > 1 and cell.value not in (None, ""):
                 cell.value = None
             cell.fill = copy(fill)
             cell.font = copy(font)
-        ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=last_col)
+        ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=merge_end)
         ws.row_dimensions[title_row].height = PERIOD_TITLE_HEIGHT
         header = None
         for row in block[1:]:

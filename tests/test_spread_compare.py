@@ -733,6 +733,106 @@ class SpreadCompareTest(unittest.TestCase):
         finally:
             os.unlink(handle.name)
 
+    def test_period_menu_groups_by_day_and_is_not_read_as_a_game(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "最近三天（2026-01-01～2026-01-02）。日期由新到舊"
+        ws["A3"] = "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+        ws["A4"] = "時間"
+        ws["D4"] = "活塞讓分"
+        ws["E4"] = "魔術受讓"
+        ws["F4"] = "活塞讓分B"
+        ws["A5"] = "01-01 12:01"
+        ws["D5"] = "(4)0.95"
+        ws["F5"] = "(4)0.91"
+        ws["A6"] = "比賽結果"
+        ws["B6"] = "尚未開賽"
+        ws["A8"] = "01-01 02:00 聖安東尼奧馬刺 @ 夏洛特黃蜂(主)"
+        ws["A9"] = "時間"
+        ws["D9"] = "馬刺讓分"
+        ws["E9"] = "黃蜂受讓"
+        ws["F9"] = "馬刺讓分B"
+        ws["A10"] = "12-31 15:59"
+        ws["D10"] = "(9)0.95"
+        ws["F10"] = "(9)0.91"
+        ws["A11"] = "比賽結果"
+        ws["B11"] = "尚未開賽"
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            from openpyxl.chart import LineChart
+
+            chart = LineChart()
+            ws.add_chart(chart, "M3")
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)["時段觀察"]
+            self.assertEqual(saved["A2"].value, "場次目錄")
+            self.assertEqual(saved["A3"].value, "1/2")
+            self.assertEqual(saved["A4"].value, "08:30  奧蘭多魔術 @ 底特律活塞(主)")
+            self.assertEqual(saved["A5"].value, "1/1")
+            self.assertEqual(saved["A6"].value, "02:00  聖安東尼奧馬刺 @ 夏洛特黃蜂(主)")
+            self.assertFalse(read_period_games(saved)[0]["title"].startswith("08:30"))
+            self.assertEqual(len(read_period_games(saved)), 2)
+            title_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+            )
+            back_col = next(
+                col for col in range(1, 16)
+                if saved.cell(title_row, col).value == "回目錄"
+            )
+            self.assertEqual(back_col, 7)
+            back_link = saved.cell(title_row, back_col).hyperlink
+            self.assertTrue(str(getattr(back_link, "location", None) or back_link.target).endswith("A2"))
+            menu_link = saved["A4"].hyperlink
+            self.assertIn(f"A{title_row}", str(getattr(menu_link, "location", None) or menu_link.target))
+            self.assertIn(f"A{title_row}:F{title_row}", {str(item) for item in saved.merged_cells.ranges})
+            self.assertEqual(
+                saved._charts[0].anchor._from.row + 1
+                if not isinstance(saved._charts[0].anchor, str)
+                else int(str(saved._charts[0].anchor)[1:]),
+                title_row,
+            )
+            again = update_workbook(handle.name)
+            saved = load_workbook(handle.name)["時段觀察"]
+            marks = [
+                saved.cell(row, 1).value
+                for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "場次目錄"
+            ]
+            self.assertEqual(marks, ["場次目錄"])
+            self.assertEqual(len(read_period_games(saved)), 2)
+            self.assertEqual(again["games"], 2)
+
+            from openpyxl.chart import LineChart
+            from jiujiu_pick import nba_pick
+
+            chart_book = load_workbook(handle.name)
+            period = chart_book["時段觀察"]
+            title_row = next(
+                row for row in range(1, period.max_row + 1)
+                if period.cell(row, 1).value == "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+            )
+            chart = LineChart()
+            period.add_chart(chart, f"M{title_row}")
+            nba_pick.repair_period_layout(period)
+            back_col = next(
+                col for col in range(1, 16)
+                if period.cell(title_row, col).value == "回目錄"
+            )
+            merged = {str(item) for item in period.merged_cells.ranges}
+            self.assertIn(f"A{title_row}:F{title_row}", merged)
+            self.assertNotIn(f"A{title_row}:G{title_row}", merged)
+            self.assertEqual(period.cell(title_row, back_col).value, "回目錄")
+            self.assertEqual(nba_pick._chart_anchor_row(period._charts[0]), title_row)
+        finally:
+            os.unlink(handle.name)
+
 
 if __name__ == "__main__":
     unittest.main()
