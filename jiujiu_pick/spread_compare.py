@@ -2099,6 +2099,39 @@ def _snapshot_merges(ws) -> list[tuple[int, int, int, int]]:
     return found
 
 
+def _snapshot_row_heights(ws) -> dict[int, float]:
+    found = {}
+    for row in range(1, (ws.max_row or 1) + 1):
+        height = ws.row_dimensions[row].height
+        if height is not None:
+            found[row] = height
+    return found
+
+
+def _shift_row_heights(ws, heights: dict[int, float], start_row: int, delta: int, deleted: int = 0) -> None:
+    """insert_rows / delete_rows 會移動內容，但列高留在原列號。"""
+    moved = {}
+    drop_end = start_row + deleted - 1
+    for row, height in heights.items():
+        if deleted and start_row <= row <= drop_end:
+            continue
+        target = row + delta if row >= start_row else row
+        if target >= 1:
+            moved[target] = height
+    last = max([ws.max_row or 1, *heights.keys(), *moved.keys(), 1])
+    for row in range(1, last + 1):
+        ws.row_dimensions[row].height = moved.get(row)
+
+
+def _restore_book_row_heights(ws) -> None:
+    for row in range(1, (ws.max_row or 1) + 1):
+        stamp = _text(ws.cell(row, 1).value)
+        if not STAMP_RE.search(stamp) or _is_title(stamp):
+            continue
+        if any("\n" in str(ws.cell(row, col).value or "") for col in range(1, 16)):
+            ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
+
+
 def _shift_row_merges(ws, start_row: int, delta: int, deleted: int = 0, merges=None) -> None:
     """insert_rows / delete_rows 不會移動合併範圍。delta 為正是往下，deleted 是刪掉的列數。"""
     kept = list(merges) if merges is not None else _snapshot_merges(ws)
@@ -2185,13 +2218,17 @@ def remove_period_menu(ws) -> int:
         return 0
     _clear_back_links(ws)
     merges = _snapshot_merges(ws)
+    heights = _snapshot_row_heights(ws)
     ws.delete_rows(2, count)
     _shift_row_merges(ws, 2, -count, deleted=count, merges=merges)
+    _shift_row_heights(ws, heights, 2, -count, deleted=count)
     _shift_chart_rows(ws, 2, -count)
     if _is_title(_text(ws.cell(2, 1).value)):
         merges = _snapshot_merges(ws)
+        heights = _snapshot_row_heights(ws)
         ws.insert_rows(2, 1)
         _shift_row_merges(ws, 2, 1, merges=merges)
+        _shift_row_heights(ws, heights, 2, 1)
         _shift_chart_rows(ws, 2, 1)
     return count
 
@@ -2215,8 +2252,10 @@ def write_period_menu(ws) -> int:
         rows.append((_menu_label(title), title, False))
     title_rows = [row for row, _title in titles]
     merges = _snapshot_merges(ws)
+    heights = _snapshot_row_heights(ws)
     ws.insert_rows(2, len(rows))
     _shift_row_merges(ws, 2, len(rows), merges=merges)
+    _shift_row_heights(ws, heights, 2, len(rows))
     _shift_chart_rows(ws, 2, len(rows))
     odds_end = _odds_end_for_menu(ws)
     link_font = MENU_FONT
@@ -2243,6 +2282,7 @@ def write_period_menu(ws) -> int:
         back.font = BACK_FONT
         back.alignment = Alignment(horizontal="center", vertical="center")
         _internal_link(back, f"'{SHEET_PERIOD}'!A3", BACK_MARK)
+    _restore_book_row_heights(ws)
     return len(titles)
 
 

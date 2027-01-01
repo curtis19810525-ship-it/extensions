@@ -749,6 +749,7 @@ class SpreadCompareTest(unittest.TestCase):
         ws["F5"] = "(4)0.91"
         ws["A6"] = "比賽結果"
         ws["B6"] = "尚未開賽"
+        ws.row_dimensions[6].height = 48
         ws["A8"] = "01-01 02:00 聖安東尼奧馬刺 @ 夏洛特黃蜂(主)"
         ws["A9"] = "時間"
         ws["D9"] = "馬刺讓分"
@@ -781,6 +782,17 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(saved["A6"].value, "02:00  聖安東尼奧馬刺 @ 夏洛特黃蜂(主)")
             self.assertFalse(read_period_games(saved)[0]["title"].startswith("08:30"))
             self.assertEqual(len(read_period_games(saved)), 2)
+            quote_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "01-01 12:01"
+            )
+            self.assertIn("\n", str(saved.cell(quote_row, 6).value))
+            self.assertEqual(saved.row_dimensions[quote_row].height, 84)
+            note_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "比賽結果" and saved.cell(row, 2).value == "尚未開賽"
+            )
+            self.assertEqual(saved.row_dimensions[note_row].height, 48)
             title_row = next(
                 row for row in range(1, saved.max_row + 1)
                 if saved.cell(row, 1).value == "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
@@ -824,6 +836,11 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertEqual(marks, ["場次目錄"])
             self.assertEqual(len(read_period_games(saved)), 2)
             self.assertEqual(again["games"], 2)
+            quote_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "01-01 12:01"
+            )
+            self.assertEqual(saved.row_dimensions[quote_row].height, 84)
 
             from openpyxl.chart import LineChart
             from jiujiu_pick import nba_pick
