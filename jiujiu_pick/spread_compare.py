@@ -18,6 +18,8 @@ from openpyxl import load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.hyperlink import Hyperlink
+from openpyxl.worksheet.views import Selection
 
 SHEET_PERIOD = "時段觀察"
 SHEET_NOTES = "賽事筆記"
@@ -2039,6 +2041,321 @@ def write_period_compares(ws, games, archive) -> int:
     return written
 
 
+MENU_MARK = "場次目錄"
+BACK_MARK = "回目錄"
+MENU_FONT = Font(name="Microsoft JhengHei", size=16, color="0563C1", underline="single")
+MENU_DATE_FONT = Font(name="Microsoft JhengHei", size=16, bold=True, color="1F4E79")
+BACK_FONT = Font(name="Microsoft JhengHei", size=14, color="0563C1", underline="single")
+
+
+def _chart_anchor_row(chart):
+    anchor = getattr(chart, "anchor", None)
+    if isinstance(anchor, str):
+        matched = re.search(r"(\d+)$", anchor)
+        return int(matched.group(1)) if matched else None
+    marker = getattr(anchor, "_from", None)
+    if marker is None:
+        return None
+    return int(marker.row) + 1
+
+
+def _shift_chart_rows(ws, start_row: int, delta: int) -> None:
+    if not delta:
+        return
+    for chart in getattr(ws, "_charts", None) or []:
+        row = _chart_anchor_row(chart)
+        if row is None or row < start_row:
+            continue
+        anchor = getattr(chart, "anchor", None)
+        if isinstance(anchor, str):
+            matched = re.match(r"([A-Z]+)(\d+)$", anchor)
+            if matched:
+                chart.anchor = f"{matched.group(1)}{int(matched.group(2)) + delta}"
+            continue
+        marker = getattr(anchor, "_from", None)
+        if marker is None:
+            continue
+        marker.row = int(marker.row) + delta
+        end = getattr(anchor, "to", None)
+        if end is not None:
+            end.row = int(end.row) + delta
+
+
+def _unmerge_rows(ws, start: int, end: int) -> None:
+    for merged in list(ws.merged_cells.ranges):
+        if merged.max_row < start or merged.min_row > end:
+            continue
+        ws.unmerge_cells(str(merged))
+
+
+def _snapshot_merges(ws) -> list[tuple[int, int, int, int]]:
+    found = []
+    for merged in list(ws.merged_cells.ranges):
+        found.append((merged.min_row, merged.max_row, merged.min_col, merged.max_col))
+        try:
+            ws.unmerge_cells(str(merged))
+        except KeyError:
+            ws.merged_cells.ranges.discard(merged)
+    return found
+
+
+def _snapshot_row_heights(ws) -> dict[int, float]:
+    found = {}
+    for row in range(1, (ws.max_row or 1) + 1):
+        height = ws.row_dimensions[row].height
+        if height is not None:
+            found[row] = height
+    return found
+
+
+def _shift_row_heights(ws, heights: dict[int, float], start_row: int, delta: int, deleted: int = 0) -> None:
+    """insert_rows / delete_rows 會移動內容，但列高留在原列號。"""
+    moved = {}
+    drop_end = start_row + deleted - 1
+    for row, height in heights.items():
+        if deleted and start_row <= row <= drop_end:
+            continue
+        target = row + delta if row >= start_row else row
+        if target >= 1:
+            moved[target] = height
+    last = max([ws.max_row or 1, *heights.keys(), *moved.keys(), 1])
+    for row in range(1, last + 1):
+        ws.row_dimensions[row].height = moved.get(row)
+
+
+def _restore_book_row_heights(ws) -> None:
+    for row in range(1, (ws.max_row or 1) + 1):
+        stamp = _text(ws.cell(row, 1).value)
+        if not STAMP_RE.search(stamp) or _is_title(stamp):
+            continue
+        if any("\n" in str(ws.cell(row, col).value or "") for col in range(1, 16)):
+            ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
+
+
+def _nba_pick():
+    try:
+        from jiujiu_pick import nba_pick
+    except ImportError:
+        import nba_pick
+    return nba_pick
+
+
+def _shift_data_validations(ws, start_row: int, delta: int, deleted: int = 0) -> None:
+    """insert_rows / delete_rows 會移動內容，但下拉選單留在原列號。"""
+    from openpyxl.worksheet.cell_range import CellRange
+
+    drop_end = start_row + deleted - 1
+    kept = []
+    for item in list(ws.data_validations.dataValidation):
+        ranges = list(getattr(item.sqref, "ranges", None) or [CellRange(str(item.sqref))])
+        pieces = []
+        for ref in ranges:
+            current = ref if isinstance(ref, CellRange) else CellRange(str(ref))
+            rows = []
+            for row in range(current.min_row, current.max_row + 1):
+                if deleted and start_row <= row <= drop_end:
+                    continue
+                target = row + delta if row >= start_row else row
+                if target >= 1:
+                    rows.append(target)
+            if not rows:
+                continue
+            if max(rows) - min(rows) + 1 == len(rows):
+                start = f"{get_column_letter(current.min_col)}{min(rows)}"
+                end = f"{get_column_letter(current.max_col)}{max(rows)}"
+                pieces.append(start if start == end else f"{start}:{end}")
+                continue
+            for row in rows:
+                start = f"{get_column_letter(current.min_col)}{row}"
+                end = f"{get_column_letter(current.max_col)}{row}"
+                pieces.append(start if current.min_col == current.max_col else f"{start}:{end}")
+        if not pieces:
+            continue
+        item.sqref = " ".join(pieces)
+        kept.append(item)
+    ws.data_validations.dataValidation = kept
+
+
+def _restore_note_row_heights(ws) -> None:
+    pick = _nba_pick()
+    last_col = pick._period_last_col(ws)
+    note_end = min(last_col, pick.PHONE_NOTE_LAST_COL)
+    for row in range(1, (ws.max_row or 1) + 1):
+        label = _text(ws.cell(row, 1).value)
+        if label in ("賽前想法", "比賽結果", "賽後想法"):
+            body = ws.cell(row, 2)
+            if label == "賽前想法" and _text(body.value):
+                body.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+                body.font = Font(name="Microsoft JhengHei", size=18)
+            view_width = (
+                pick._thought_view_width(ws, note_end)
+                if label == "賽前想法"
+                else pick._note_view_width(ws, note_end)
+            )
+            ws.row_dimensions[row].height = max(36, pick._needed_height(body, view_width))
+        elif row > 1 and not label and _text(ws.cell(row - 1, 1).value) == "賽前預測":
+            ws.row_dimensions[row].height = 48
+
+
+def _shift_row_merges(ws, start_row: int, delta: int, deleted: int = 0, merges=None) -> None:
+    """insert_rows / delete_rows 不會移動合併範圍。delta 為正是往下，deleted 是刪掉的列數。"""
+    kept = list(merges) if merges is not None else _snapshot_merges(ws)
+    drop_end = start_row + deleted - 1
+    for min_row, max_row, min_col, max_col in kept:
+        if deleted and min_row >= start_row and max_row <= drop_end:
+            continue
+        if min_row >= start_row:
+            min_row += delta
+            max_row += delta
+        elif deleted and max_row >= start_row:
+            continue
+        if min_row < 1 or max_row < min_row:
+            continue
+        ws.merge_cells(
+            start_row=min_row,
+            start_column=min_col,
+            end_row=max_row,
+            end_column=max_col,
+        )
+
+
+def _internal_link(cell, location: str, display: str) -> None:
+    """寫成活頁簿內部位置。字串 #'工作表'!A1 會被存成外部網址，手機 Excel 開不起來。"""
+    cell.hyperlink = Hyperlink(
+        ref=cell.coordinate,
+        location=location,
+        display=display,
+    )
+
+
+def _menu_label(title: str) -> str:
+    """目錄列不寫成比賽標題。開頭若是 01-02 08:30 且含 @，會被當成一場比賽。"""
+    text = _text(title)
+    matched = TITLE_RE.search(text)
+    if not matched:
+        return text
+    hour, minute = matched.group(3), matched.group(4)
+    rest = text[matched.end():].strip()
+    return f"{int(hour):02d}:{minute}  {rest}".strip()
+
+
+def _menu_day(title: str) -> str:
+    matched = TITLE_RE.search(_text(title))
+    if not matched:
+        return ""
+    return f"{int(matched.group(1))}/{int(matched.group(2))}"
+
+
+def _period_titles(ws) -> list[tuple[int, str]]:
+    found = []
+    for row in range(1, (ws.max_row or 1) + 1):
+        title = _text(ws.cell(row, 1).value)
+        if _is_title(title):
+            found.append((row, title))
+    return found
+
+
+def _odds_end_for_menu(ws) -> int:
+    end = 1
+    for row in range(1, (ws.max_row or 1) + 1):
+        if _text(ws.cell(row, 1).value) == "時間":
+            end = max(end, _odds_block_end(ws, row))
+    return max(end, 2)
+
+
+def _clear_back_links(ws) -> None:
+    for row, _title in _period_titles(ws):
+        for col in range(1, min(ws.max_column or 1, 39) + 1):
+            if _text(ws.cell(row, col).value) == BACK_MARK:
+                ws.cell(row, col).value = None
+                ws.cell(row, col).hyperlink = None
+
+
+def remove_period_menu(ws) -> int:
+    if _text(ws.cell(2, 1).value) != MENU_MARK:
+        return 0
+    titles = _period_titles(ws)
+    if not titles:
+        return 0
+    first_title = titles[0][0]
+    count = first_title - 2
+    if count <= 0:
+        return 0
+    _clear_back_links(ws)
+    merges = _snapshot_merges(ws)
+    heights = _snapshot_row_heights(ws)
+    ws.delete_rows(2, count)
+    _shift_row_merges(ws, 2, -count, deleted=count, merges=merges)
+    _shift_row_heights(ws, heights, 2, -count, deleted=count)
+    _shift_data_validations(ws, 2, -count, deleted=count)
+    _shift_chart_rows(ws, 2, -count)
+    if _is_title(_text(ws.cell(2, 1).value)):
+        merges = _snapshot_merges(ws)
+        heights = _snapshot_row_heights(ws)
+        ws.insert_rows(2, 1)
+        _shift_row_merges(ws, 2, 1, merges=merges)
+        _shift_row_heights(ws, heights, 2, 1)
+        _shift_data_validations(ws, 2, 1)
+        _shift_chart_rows(ws, 2, 1)
+    return count
+
+
+def write_period_menu(ws) -> int:
+    """時段觀察上方依日期列出場次。只在第 1 列是最近三天說明時寫入。"""
+    banner = _text(ws.cell(1, 1).value)
+    if "最近三天" not in banner:
+        return 0
+    remove_period_menu(ws)
+    titles = _period_titles(ws)
+    if not titles:
+        return 0
+    rows = [(MENU_MARK, None, True)]
+    last_day = None
+    for _row, title in titles:
+        day = _menu_day(title)
+        if day and day != last_day:
+            rows.append((day, None, True))
+            last_day = day
+        rows.append((_menu_label(title), title, False))
+    title_rows = [row for row, _title in titles]
+    merges = _snapshot_merges(ws)
+    heights = _snapshot_row_heights(ws)
+    ws.insert_rows(2, len(rows))
+    _shift_row_merges(ws, 2, len(rows), merges=merges)
+    _shift_row_heights(ws, heights, 2, len(rows))
+    _shift_data_validations(ws, 2, len(rows))
+    _shift_chart_rows(ws, 2, len(rows))
+    odds_end = _odds_end_for_menu(ws)
+    link_font = MENU_FONT
+    game_index = 0
+    for offset, (label, title, heading) in enumerate(rows):
+        row = 2 + offset
+        cell = ws.cell(row, 1, label)
+        cell.font = MENU_DATE_FONT if heading else link_font
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ws.row_dimensions[row].height = 24
+        if odds_end > 1:
+            ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=odds_end)
+        if title:
+            target = title_rows[game_index] + len(rows)
+            game_index += 1
+            _internal_link(cell, f"'{SHEET_PERIOD}'!A{target}", label)
+    back_col = odds_end + 1
+    ws.column_dimensions[get_column_letter(back_col)].width = 12
+    for title_row, title in _period_titles(ws):
+        _unmerge_rows(ws, title_row, title_row)
+        if odds_end > 1:
+            ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=odds_end)
+        back = ws.cell(title_row, back_col, BACK_MARK)
+        back.font = BACK_FONT
+        back.alignment = Alignment(horizontal="center", vertical="center")
+        _internal_link(back, f"'{SHEET_PERIOD}'!A3", BACK_MARK)
+    _restore_book_row_heights(ws)
+    _restore_note_row_heights(ws)
+    _nba_pick().restore_period_menus(ws)
+    return len(titles)
+
+
 def update_wb(wb) -> dict:
     if SHEET_PERIOD not in wb.sheetnames:
         raise RuntimeError(f"找不到「{SHEET_PERIOD}」")
@@ -2086,6 +2403,12 @@ def update_wb(wb) -> dict:
 
     fit_thought_rows(wb[SHEET_PERIOD])
     period_rows = write_period_compares(wb[SHEET_PERIOD], games, archive)
+    write_period_menu(wb[SHEET_PERIOD])
+    # 凍結時手機 Excel 只移動游標，畫面不會捲回目錄。
+    period_ws = wb[SHEET_PERIOD]
+    period_ws.freeze_panes = None
+    period_ws.sheet_view.pane = None
+    period_ws.sheet_view.selection = [Selection(activeCell="A1", sqref="A1")]
     chart_cols = sorted({
         _chart_anchor_col(chart)
         for chart in wb[SHEET_PERIOD]._charts

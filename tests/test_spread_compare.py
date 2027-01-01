@@ -733,6 +733,222 @@ class SpreadCompareTest(unittest.TestCase):
         finally:
             os.unlink(handle.name)
 
+    def test_period_menu_groups_by_day_and_is_not_read_as_a_game(self):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "最近三天（2026-01-01～2026-01-02）。日期由新到舊"
+        ws.freeze_panes = "B3"
+        ws["A3"] = "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+        ws["A4"] = "時間"
+        ws["D4"] = "活塞讓分"
+        ws["E4"] = "魔術受讓"
+        ws["F4"] = "活塞讓分B"
+        ws["A5"] = "01-01 12:01"
+        ws["D5"] = "(4)0.95"
+        ws["F5"] = "(4)0.91"
+        ws["A6"] = "比賽結果"
+        ws["B6"] = "尚未開賽"
+        ws.row_dimensions[6].height = 48
+        ws["A8"] = "01-01 02:00 聖安東尼奧馬刺 @ 夏洛特黃蜂(主)"
+        ws["A9"] = "時間"
+        ws["D9"] = "馬刺讓分"
+        ws["E9"] = "黃蜂受讓"
+        ws["F9"] = "馬刺讓分B"
+        ws["A10"] = "12-31 15:59"
+        ws["D10"] = "(9)0.95"
+        ws["F10"] = "(9)0.91"
+        ws["A11"] = "比賽結果"
+        ws["B11"] = "尚未開賽"
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            from openpyxl.chart import LineChart
+
+            chart = LineChart()
+            ws.add_chart(chart, "M3")
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)["時段觀察"]
+            self.assertEqual(saved["A2"].value, "場次目錄")
+            self.assertEqual(saved["A3"].value, "1/2")
+            self.assertIsNone(saved.freeze_panes)
+            self.assertIsNone(saved.sheet_view.pane)
+            self.assertEqual(saved["A4"].value, "08:30  奧蘭多魔術 @ 底特律活塞(主)")
+            self.assertEqual(saved["A5"].value, "1/1")
+            self.assertEqual(saved["A6"].value, "02:00  聖安東尼奧馬刺 @ 夏洛特黃蜂(主)")
+            self.assertFalse(read_period_games(saved)[0]["title"].startswith("08:30"))
+            self.assertEqual(len(read_period_games(saved)), 2)
+            quote_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "01-01 12:01"
+            )
+            self.assertIn("\n", str(saved.cell(quote_row, 6).value))
+            self.assertEqual(saved.row_dimensions[quote_row].height, 84)
+            note_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "比賽結果" and saved.cell(row, 2).value == "尚未開賽"
+            )
+            self.assertGreaterEqual(saved.row_dimensions[note_row].height, 36)
+            title_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+            )
+            back_col = next(
+                col for col in range(1, 16)
+                if saved.cell(title_row, col).value == "回目錄"
+            )
+            self.assertEqual(back_col, 7)
+            back_link = saved.cell(title_row, back_col).hyperlink
+            self.assertEqual(back_link.location, "'時段觀察'!A3")
+            self.assertIsNone(back_link.target)
+            menu_link = saved["A4"].hyperlink
+            self.assertEqual(menu_link.location, f"'時段觀察'!A{title_row}")
+            self.assertIsNone(menu_link.target)
+            import zipfile
+            with zipfile.ZipFile(handle.name) as book:
+                sheet_xml = book.read("xl/worksheets/sheet1.xml").decode()
+                rel_name = "xl/worksheets/_rels/sheet1.xml.rels"
+                rels = book.read(rel_name).decode() if rel_name in book.namelist() else ""
+            self.assertIn(f"location=\"'時段觀察'!A{title_row}\"", sheet_xml)
+            self.assertIn("location=\"'時段觀察'!A3\"", sheet_xml)
+            self.assertEqual(saved["A3"].value, "1/2")
+            self.assertNotIn("TargetMode=\"External\"", rels)
+            self.assertNotIn("#'時段觀察'", sheet_xml)
+            self.assertNotIn("#'時段觀察'", rels)
+            self.assertIn(f"A{title_row}:F{title_row}", {str(item) for item in saved.merged_cells.ranges})
+            self.assertEqual(
+                saved._charts[0].anchor._from.row + 1
+                if not isinstance(saved._charts[0].anchor, str)
+                else int(str(saved._charts[0].anchor)[1:]),
+                title_row,
+            )
+            again = update_workbook(handle.name)
+            saved = load_workbook(handle.name)["時段觀察"]
+            marks = [
+                saved.cell(row, 1).value
+                for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "場次目錄"
+            ]
+            self.assertEqual(marks, ["場次目錄"])
+            self.assertEqual(len(read_period_games(saved)), 2)
+            self.assertEqual(again["games"], 2)
+            quote_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "01-01 12:01"
+            )
+            self.assertEqual(saved.row_dimensions[quote_row].height, 84)
+
+            from openpyxl.chart import LineChart
+            from jiujiu_pick import nba_pick
+
+            chart_book = load_workbook(handle.name)
+            period = chart_book["時段觀察"]
+            title_row = next(
+                row for row in range(1, period.max_row + 1)
+                if period.cell(row, 1).value == "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+            )
+            chart = LineChart()
+            period.add_chart(chart, f"M{title_row}")
+            nba_pick.repair_period_layout(period)
+            back_col = next(
+                col for col in range(1, 16)
+                if period.cell(title_row, col).value == "回目錄"
+            )
+            merged = {str(item) for item in period.merged_cells.ranges}
+            self.assertIn(f"A{title_row}:F{title_row}", merged)
+            self.assertNotIn(f"A{title_row}:G{title_row}", merged)
+            self.assertEqual(period.cell(title_row, back_col).value, "回目錄")
+            self.assertEqual(nba_pick._chart_anchor_row(period._charts[0]), title_row)
+        finally:
+            os.unlink(handle.name)
+
+    def test_period_menu_keeps_pick_menu_and_note_row_heights(self):
+        from openpyxl.worksheet.datavalidation import DataValidation
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "最近三天（2026-01-01～2026-01-02）。日期由新到舊"
+        ws["A2"] = "場次目錄"
+        ws["A3"] = "1/2"
+        ws["A4"] = "08:30  奧蘭多魔術 @ 底特律活塞(主)"
+        ws["A6"] = "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+        ws["A7"] = "時間"
+        ws["B7"] = "活塞（主）"
+        ws["C7"] = "魔術"
+        ws["D7"] = "活塞讓分"
+        ws["E7"] = "魔術受讓"
+        ws["F7"] = "活塞讓分B"
+        ws["A8"] = "01-01 12:01"
+        ws["D8"] = "(4)0.95"
+        ws["F8"] = "(4)0.91"
+        ws["A9"] = "賽前預測"
+        ws["B9"] = "AI推薦"
+        ws["E9"] = "我的推薦"
+        stale = DataValidation(type="list", formula1='"舊選項甲,舊選項乙"', allow_blank=True)
+        ws.add_data_validation(stale)
+        stale.add("B4")
+        stale.add("E4")
+        ws["A11"] = "賽前想法"
+        ws["B11"] = "馬刺戰力強讓13分合理，看好馬刺"
+        ws.row_dimensions[11].height = 15
+        ws["A12"] = "比賽結果"
+        ws["B12"] = "尚未開賽"
+        ws.row_dimensions[12].height = 15
+        ws["A13"] = "賽後想法"
+        ws.row_dimensions[13].height = 15
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)["時段觀察"]
+            pick_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "賽前預測"
+            )
+            choice = pick_row + 1
+            formulas = [
+                str(item.formula1)
+                for item in saved.data_validations.dataValidation
+                if f"E{choice}" in str(item.sqref) or f"B{choice}" in str(item.sqref)
+            ]
+            self.assertTrue(formulas)
+            self.assertTrue(any("活塞讓4分" in formula and "魔術受讓4分" in formula for formula in formulas))
+            self.assertFalse(any("舊選項甲" in str(item.formula1) for item in saved.data_validations.dataValidation))
+            self.assertEqual(saved.row_dimensions[choice].height, 48)
+            for label in ("賽前想法", "比賽結果", "賽後想法"):
+                note_row = next(
+                    row for row in range(1, saved.max_row + 1)
+                    if saved.cell(row, 1).value == label
+                )
+                self.assertGreaterEqual(saved.row_dimensions[note_row].height, 36)
+
+            update_workbook(handle.name)
+            saved = load_workbook(handle.name)["時段觀察"]
+            pick_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "賽前預測"
+            )
+            choice = pick_row + 1
+            formulas = [
+                str(item.formula1)
+                for item in saved.data_validations.dataValidation
+                if f"E{choice}" in str(item.sqref)
+            ]
+            self.assertTrue(formulas)
+            self.assertIn("活塞讓4分", formulas[0])
+            self.assertEqual(saved.row_dimensions[choice].height, 48)
+        finally:
+            os.unlink(handle.name)
+
 
 if __name__ == "__main__":
     unittest.main()
