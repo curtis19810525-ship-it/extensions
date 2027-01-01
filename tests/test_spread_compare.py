@@ -788,9 +788,21 @@ class SpreadCompareTest(unittest.TestCase):
             )
             self.assertEqual(back_col, 7)
             back_link = saved.cell(title_row, back_col).hyperlink
-            self.assertTrue(str(getattr(back_link, "location", None) or back_link.target).endswith("A2"))
+            self.assertEqual(back_link.location, "'時段觀察'!A2")
+            self.assertIsNone(back_link.target)
             menu_link = saved["A4"].hyperlink
-            self.assertIn(f"A{title_row}", str(getattr(menu_link, "location", None) or menu_link.target))
+            self.assertEqual(menu_link.location, f"'時段觀察'!A{title_row}")
+            self.assertIsNone(menu_link.target)
+            import zipfile
+            with zipfile.ZipFile(handle.name) as book:
+                sheet_xml = book.read("xl/worksheets/sheet1.xml").decode()
+                rel_name = "xl/worksheets/_rels/sheet1.xml.rels"
+                rels = book.read(rel_name).decode() if rel_name in book.namelist() else ""
+            self.assertIn(f"location=\"'時段觀察'!A{title_row}\"", sheet_xml)
+            self.assertIn("location=\"'時段觀察'!A2\"", sheet_xml)
+            self.assertNotIn("TargetMode=\"External\"", rels)
+            self.assertNotIn("#'時段觀察'", sheet_xml)
+            self.assertNotIn("#'時段觀察'", rels)
             self.assertIn(f"A{title_row}:F{title_row}", {str(item) for item in saved.merged_cells.ranges})
             self.assertEqual(
                 saved._charts[0].anchor._from.row + 1

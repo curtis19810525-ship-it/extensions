@@ -18,6 +18,7 @@ from openpyxl import load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.hyperlink import Hyperlink
 
 SHEET_PERIOD = "時段觀察"
 SHEET_NOTES = "賽事筆記"
@@ -2119,6 +2120,15 @@ def _shift_row_merges(ws, start_row: int, delta: int, deleted: int = 0, merges=N
         )
 
 
+def _internal_link(cell, location: str, display: str) -> None:
+    """寫成活頁簿內部位置。字串 #'工作表'!A1 會被存成外部網址，手機 Excel 開不起來。"""
+    cell.hyperlink = Hyperlink(
+        ref=cell.coordinate,
+        location=location,
+        display=display,
+    )
+
+
 def _menu_label(title: str) -> str:
     """目錄列不寫成比賽標題。開頭若是 01-02 08:30 且含 @，會被當成一場比賽。"""
     text = _text(title)
@@ -2221,7 +2231,7 @@ def write_period_menu(ws) -> int:
         if title:
             target = title_rows[game_index] + len(rows)
             game_index += 1
-            cell.hyperlink = f"#'{SHEET_PERIOD}'!A{target}"
+            _internal_link(cell, f"'{SHEET_PERIOD}'!A{target}", label)
     back_col = odds_end + 1
     ws.column_dimensions[get_column_letter(back_col)].width = 12
     for title_row, title in _period_titles(ws):
@@ -2231,7 +2241,7 @@ def write_period_menu(ws) -> int:
         back = ws.cell(title_row, back_col, BACK_MARK)
         back.font = BACK_FONT
         back.alignment = Alignment(horizontal="center", vertical="center")
-        back.hyperlink = f"#'{SHEET_PERIOD}'!A2"
+        _internal_link(back, f"'{SHEET_PERIOD}'!A2", BACK_MARK)
     return len(titles)
 
 
