@@ -2241,7 +2241,7 @@ def write_period_menu(ws) -> int:
         back = ws.cell(title_row, back_col, BACK_MARK)
         back.font = BACK_FONT
         back.alignment = Alignment(horizontal="center", vertical="center")
-        _internal_link(back, f"'{SHEET_PERIOD}'!A2", BACK_MARK)
+        _internal_link(back, f"'{SHEET_PERIOD}'!A3", BACK_MARK)
     return len(titles)
 
 

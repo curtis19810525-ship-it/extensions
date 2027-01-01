@@ -788,7 +788,7 @@ class SpreadCompareTest(unittest.TestCase):
             )
             self.assertEqual(back_col, 7)
             back_link = saved.cell(title_row, back_col).hyperlink
-            self.assertEqual(back_link.location, "'時段觀察'!A2")
+            self.assertEqual(back_link.location, "'時段觀察'!A3")
             self.assertIsNone(back_link.target)
             menu_link = saved["A4"].hyperlink
             self.assertEqual(menu_link.location, f"'時段觀察'!A{title_row}")
@@ -799,7 +799,8 @@ class SpreadCompareTest(unittest.TestCase):
                 rel_name = "xl/worksheets/_rels/sheet1.xml.rels"
                 rels = book.read(rel_name).decode() if rel_name in book.namelist() else ""
             self.assertIn(f"location=\"'時段觀察'!A{title_row}\"", sheet_xml)
-            self.assertIn("location=\"'時段觀察'!A2\"", sheet_xml)
+            self.assertIn("location=\"'時段觀察'!A3\"", sheet_xml)
+            self.assertEqual(saved["A3"].value, "1/2")
             self.assertNotIn("TargetMode=\"External\"", rels)
             self.assertNotIn("#'時段觀察'", sheet_xml)
             self.assertNotIn("#'時段觀察'", rels)
