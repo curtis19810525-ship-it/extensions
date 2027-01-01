@@ -792,7 +792,7 @@ class SpreadCompareTest(unittest.TestCase):
                 row for row in range(1, saved.max_row + 1)
                 if saved.cell(row, 1).value == "比賽結果" and saved.cell(row, 2).value == "尚未開賽"
             )
-            self.assertEqual(saved.row_dimensions[note_row].height, 48)
+            self.assertGreaterEqual(saved.row_dimensions[note_row].height, 36)
             title_row = next(
                 row for row in range(1, saved.max_row + 1)
                 if saved.cell(row, 1).value == "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
@@ -863,6 +863,89 @@ class SpreadCompareTest(unittest.TestCase):
             self.assertNotIn(f"A{title_row}:G{title_row}", merged)
             self.assertEqual(period.cell(title_row, back_col).value, "回目錄")
             self.assertEqual(nba_pick._chart_anchor_row(period._charts[0]), title_row)
+        finally:
+            os.unlink(handle.name)
+
+    def test_period_menu_keeps_pick_menu_and_note_row_heights(self):
+        from openpyxl.worksheet.datavalidation import DataValidation
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "時段觀察"
+        ws["A1"] = "最近三天（2026-01-01～2026-01-02）。日期由新到舊"
+        ws["A2"] = "場次目錄"
+        ws["A3"] = "1/2"
+        ws["A4"] = "08:30  奧蘭多魔術 @ 底特律活塞(主)"
+        ws["A6"] = "01-02 08:30 奧蘭多魔術 @ 底特律活塞(主)"
+        ws["A7"] = "時間"
+        ws["B7"] = "活塞（主）"
+        ws["C7"] = "魔術"
+        ws["D7"] = "活塞讓分"
+        ws["E7"] = "魔術受讓"
+        ws["F7"] = "活塞讓分B"
+        ws["A8"] = "01-01 12:01"
+        ws["D8"] = "(4)0.95"
+        ws["F8"] = "(4)0.91"
+        ws["A9"] = "賽前預測"
+        ws["B9"] = "AI推薦"
+        ws["E9"] = "我的推薦"
+        stale = DataValidation(type="list", formula1='"舊選項甲,舊選項乙"', allow_blank=True)
+        ws.add_data_validation(stale)
+        stale.add("B4")
+        stale.add("E4")
+        ws["A11"] = "賽前想法"
+        ws["B11"] = "馬刺戰力強讓13分合理，看好馬刺"
+        ws.row_dimensions[11].height = 15
+        ws["A12"] = "比賽結果"
+        ws["B12"] = "尚未開賽"
+        ws.row_dimensions[12].height = 15
+        ws["A13"] = "賽後想法"
+        ws.row_dimensions[13].height = 15
+
+        handle = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+        handle.close()
+        try:
+            wb.save(handle.name)
+            update_workbook(handle.name)
+            from openpyxl import load_workbook
+
+            saved = load_workbook(handle.name)["時段觀察"]
+            pick_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "賽前預測"
+            )
+            choice = pick_row + 1
+            formulas = [
+                str(item.formula1)
+                for item in saved.data_validations.dataValidation
+                if f"E{choice}" in str(item.sqref) or f"B{choice}" in str(item.sqref)
+            ]
+            self.assertTrue(formulas)
+            self.assertTrue(any("活塞讓4分" in formula and "魔術受讓4分" in formula for formula in formulas))
+            self.assertFalse(any("舊選項甲" in str(item.formula1) for item in saved.data_validations.dataValidation))
+            self.assertEqual(saved.row_dimensions[choice].height, 48)
+            for label in ("賽前想法", "比賽結果", "賽後想法"):
+                note_row = next(
+                    row for row in range(1, saved.max_row + 1)
+                    if saved.cell(row, 1).value == label
+                )
+                self.assertGreaterEqual(saved.row_dimensions[note_row].height, 36)
+
+            update_workbook(handle.name)
+            saved = load_workbook(handle.name)["時段觀察"]
+            pick_row = next(
+                row for row in range(1, saved.max_row + 1)
+                if saved.cell(row, 1).value == "賽前預測"
+            )
+            choice = pick_row + 1
+            formulas = [
+                str(item.formula1)
+                for item in saved.data_validations.dataValidation
+                if f"E{choice}" in str(item.sqref)
+            ]
+            self.assertTrue(formulas)
+            self.assertIn("活塞讓4分", formulas[0])
+            self.assertEqual(saved.row_dimensions[choice].height, 48)
         finally:
             os.unlink(handle.name)
 

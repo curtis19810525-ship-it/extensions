@@ -2132,6 +2132,71 @@ def _restore_book_row_heights(ws) -> None:
             ws.row_dimensions[row].height = PERIOD_BOOK_HEIGHT
 
 
+def _nba_pick():
+    try:
+        from jiujiu_pick import nba_pick
+    except ImportError:
+        import nba_pick
+    return nba_pick
+
+
+def _shift_data_validations(ws, start_row: int, delta: int, deleted: int = 0) -> None:
+    """insert_rows / delete_rows 會移動內容，但下拉選單留在原列號。"""
+    from openpyxl.worksheet.cell_range import CellRange
+
+    drop_end = start_row + deleted - 1
+    kept = []
+    for item in list(ws.data_validations.dataValidation):
+        ranges = list(getattr(item.sqref, "ranges", None) or [CellRange(str(item.sqref))])
+        pieces = []
+        for ref in ranges:
+            current = ref if isinstance(ref, CellRange) else CellRange(str(ref))
+            rows = []
+            for row in range(current.min_row, current.max_row + 1):
+                if deleted and start_row <= row <= drop_end:
+                    continue
+                target = row + delta if row >= start_row else row
+                if target >= 1:
+                    rows.append(target)
+            if not rows:
+                continue
+            if max(rows) - min(rows) + 1 == len(rows):
+                start = f"{get_column_letter(current.min_col)}{min(rows)}"
+                end = f"{get_column_letter(current.max_col)}{max(rows)}"
+                pieces.append(start if start == end else f"{start}:{end}")
+                continue
+            for row in rows:
+                start = f"{get_column_letter(current.min_col)}{row}"
+                end = f"{get_column_letter(current.max_col)}{row}"
+                pieces.append(start if current.min_col == current.max_col else f"{start}:{end}")
+        if not pieces:
+            continue
+        item.sqref = " ".join(pieces)
+        kept.append(item)
+    ws.data_validations.dataValidation = kept
+
+
+def _restore_note_row_heights(ws) -> None:
+    pick = _nba_pick()
+    last_col = pick._period_last_col(ws)
+    note_end = min(last_col, pick.PHONE_NOTE_LAST_COL)
+    for row in range(1, (ws.max_row or 1) + 1):
+        label = _text(ws.cell(row, 1).value)
+        if label in ("賽前想法", "比賽結果", "賽後想法"):
+            body = ws.cell(row, 2)
+            if label == "賽前想法" and _text(body.value):
+                body.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+                body.font = Font(name="Microsoft JhengHei", size=18)
+            view_width = (
+                pick._thought_view_width(ws, note_end)
+                if label == "賽前想法"
+                else pick._note_view_width(ws, note_end)
+            )
+            ws.row_dimensions[row].height = max(36, pick._needed_height(body, view_width))
+        elif row > 1 and not label and _text(ws.cell(row - 1, 1).value) == "賽前預測":
+            ws.row_dimensions[row].height = 48
+
+
 def _shift_row_merges(ws, start_row: int, delta: int, deleted: int = 0, merges=None) -> None:
     """insert_rows / delete_rows 不會移動合併範圍。delta 為正是往下，deleted 是刪掉的列數。"""
     kept = list(merges) if merges is not None else _snapshot_merges(ws)
@@ -2222,6 +2287,7 @@ def remove_period_menu(ws) -> int:
     ws.delete_rows(2, count)
     _shift_row_merges(ws, 2, -count, deleted=count, merges=merges)
     _shift_row_heights(ws, heights, 2, -count, deleted=count)
+    _shift_data_validations(ws, 2, -count, deleted=count)
     _shift_chart_rows(ws, 2, -count)
     if _is_title(_text(ws.cell(2, 1).value)):
         merges = _snapshot_merges(ws)
@@ -2229,6 +2295,7 @@ def remove_period_menu(ws) -> int:
         ws.insert_rows(2, 1)
         _shift_row_merges(ws, 2, 1, merges=merges)
         _shift_row_heights(ws, heights, 2, 1)
+        _shift_data_validations(ws, 2, 1)
         _shift_chart_rows(ws, 2, 1)
     return count
 
@@ -2256,6 +2323,7 @@ def write_period_menu(ws) -> int:
     ws.insert_rows(2, len(rows))
     _shift_row_merges(ws, 2, len(rows), merges=merges)
     _shift_row_heights(ws, heights, 2, len(rows))
+    _shift_data_validations(ws, 2, len(rows))
     _shift_chart_rows(ws, 2, len(rows))
     odds_end = _odds_end_for_menu(ws)
     link_font = MENU_FONT
@@ -2283,6 +2351,8 @@ def write_period_menu(ws) -> int:
         back.alignment = Alignment(horizontal="center", vertical="center")
         _internal_link(back, f"'{SHEET_PERIOD}'!A3", BACK_MARK)
     _restore_book_row_heights(ws)
+    _restore_note_row_heights(ws)
+    _nba_pick().restore_period_menus(ws)
     return len(titles)
 
 
